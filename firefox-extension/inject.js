@@ -25810,7 +25810,7 @@ processJSON();
     // worker writes the doc server-side. Used ONLY after we've LEARNED this org blocks the silent write
     // (so permissive orgs never see a tab). window.open must fire synchronously on the click gesture.
     var PING_ENABLED  = true;      // LIVE — silent Firestore write (no tab). Opt-out + per-feature/day throttle still apply.
-    var PING_VERSION  = "1.2.751"; // replaced per build by build.js (coarse, not identifying)
+    var PING_VERSION  = "1.2.752"; // replaced per build by build.js (coarse, not identifying)
     // Which build is this ping coming from? Public build keeps "public"; the @strip block below
     // overrides it to "dev" ONLY in the full/dev build (strip removes the override for public).
     var PING_BUILD    = "public";
@@ -26597,19 +26597,32 @@ processJSON();
           (res.notes || []).forEach(function (w) { det.appendChild(el("div", "color:#94a3b8;font-size:11px;margin:1px 0 1px 12px;", "ℹ " + w)); });
           out.appendChild(det);
           var lastT = "", conf = res.results.filter(function (r) { return !r.possible; }), poss = res.results.filter(function (r) { return r.possible; });
-          function drawRows(list, host) { list.forEach(function (r) {
-            if (r.typeLabel !== lastT) { lastT = r.typeLabel; var cnt = list.filter(function (x) { return x.type === r.type; }).length; host.appendChild(el("div", "margin:10px 0 4px;color:#7dd3fc;font-weight:700;", r.typeLabel + " (" + cnt + ")")); }
-            var row = el("div", "padding:6px 8px;background:#111c33;border-radius:6px;margin-bottom:4px;");
-            var a = el("a", "color:#e2e8f0;font-weight:600;text-decoration:underline;", r.name); a.href = r.url; a.target = "_blank"; a.rel = "noopener";
-            row.appendChild(a); if (r.name !== r.id) row.appendChild(el("span", "color:#64748b;margin-left:8px;font-size:11px;", r.id));
-            r.details.forEach(function (d) { row.appendChild(el("div", "color:#cbd5e1;font-size:12px;", d)); });
-            host.appendChild(row);
-          }); }
-          drawRows(conf, out);
+          function drawRows(list, host, openAll) {   // one accordion section per feature (Segments, Calculated Insights, …)
+            var groups = [], gi = {};
+            list.forEach(function (r) { if (!gi[r.type]) { gi[r.type] = { label: r.typeLabel, rows: [] }; groups.push(gi[r.type]); } gi[r.type].rows.push(r); });
+            groups.forEach(function (g) {
+              var d = document.createElement("details"); d.className = "dc-wu-grp"; d.style.cssText = "margin:6px 0;border:1px solid #1e293b;border-radius:6px;padding:2px 8px;"; d.open = !!openAll;
+              d.appendChild(el("summary", "cursor:pointer;color:#7dd3fc;font-weight:700;padding:4px 0;", g.label + " (" + g.rows.length + ")"));
+              g.rows.forEach(function (r) {
+                var row = el("div", "padding:6px 8px;background:#111c33;border-radius:6px;margin-bottom:4px;");
+                var a = el("a", "color:#e2e8f0;font-weight:600;text-decoration:underline;", r.name); a.href = r.url; a.target = "_blank"; a.rel = "noopener";
+                row.appendChild(a); if (r.name !== r.id) row.appendChild(el("span", "color:#64748b;margin-left:8px;font-size:11px;", r.id));
+                r.details.forEach(function (x) { row.appendChild(el("div", "color:#cbd5e1;font-size:12px;", x)); });
+                d.appendChild(row);
+              });
+              host.appendChild(d);
+            });
+          }
+          if (conf.length) {
+            var bar2 = el("div", "margin:8px 0 2px;font-size:11px;");
+            [["Expand all", true], ["Collapse all", false]].forEach(function (p, ix) { var b = el("a", "color:#7dd3fc;cursor:pointer;" + (ix ? "margin-left:10px;" : ""), p[0]); b.onclick = function () { out.querySelectorAll("details.dc-wu-grp").forEach(function (d) { d.open = p[1]; }); }; bar2.appendChild(b); });
+            out.appendChild(bar2);
+          }
+          drawRows(conf, out, conf.length <= 8);
           if (poss.length) {
             var pd = document.createElement("details"); pd.style.cssText = "margin:12px 0 4px;";
             pd.appendChild(el("summary", "cursor:pointer;color:#fbbf24;font-size:12px;font-weight:600;", "Possible — same field name, object not shown (" + poss.length + ")"));
-            lastT = ""; drawRows(poss, pd); out.appendChild(pd);
+            drawRows(poss, pd, true); out.appendChild(pd);
           }
         }
         go.onclick = function () {

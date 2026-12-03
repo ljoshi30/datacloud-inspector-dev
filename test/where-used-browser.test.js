@@ -79,6 +79,11 @@ function act(a) {
     const collapsedTxt = txt;
     ok("scan details are collapsed by default (not dumped in the result)", !/list view "All_MarketSegments"/.test(collapsedTxt) && /What was scanned/.test(collapsedTxt));
     ok("IR/activation hits (object not shown) are under a collapsed Possible group, not confirmed", /Possible — same field name, object not shown \(\d+\)/.test(collapsedTxt) && !collapsedTxt.includes(NAME(IR[1])));
+    ok("each feature is its own accordion section", await ev("document.querySelectorAll(\"#dc-wu-panel details.dc-wu-grp\").length")>=3);
+    await ev("[...document.querySelectorAll(\"#dc-wu-panel a\")].find(a=>a.textContent===\"Collapse all\").click()"); await sleep(80);
+    ok("Collapse all closes every feature section", await ev("[...document.querySelectorAll(\"#dc-wu-panel details.dc-wu-grp\")].every(d=>!d.open)"));
+    await ev("[...document.querySelectorAll(\"#dc-wu-panel a\")].find(a=>a.textContent===\"Expand all\").click()"); await sleep(80);
+    ok("Expand all opens every feature section", await ev("[...document.querySelectorAll(\"#dc-wu-panel details.dc-wu-grp\")].every(d=>d.open)"));
     await ev("document.querySelectorAll(\"#dc-wu-panel details\").forEach(d=>d.open=true)"); await sleep(100); txt = await ev("document.getElementById(\"dc-wu-panel\").innerText");
     ok("ALL 60 segments listed (not capped at the 25-per-page / 5 recent)", /Segments: read 60 of 60/.test(txt), txt.match(/Coverage[^\n]*/));
     ok("IR 8 / CI 35 / mappings 38 / activations 3 all read", /Identity Resolution: read 8 of 8/.test(txt) && /Calculated Insights: read 35 of 35/.test(txt) && /Activations: read 3 of 3/.test(txt) && /Data Stream mappings: read 36 of 38/.test(txt), txt.match(/Coverage[^\n]*/));
