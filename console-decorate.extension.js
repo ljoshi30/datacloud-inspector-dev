@@ -26371,6 +26371,33 @@ processJSON();
         call: function (d, p) { return wuPost([{ descriptor: d, params: p }]).then(function (a) { return a[0]; }); },
         callMany: function (l) { return wuPost(l); }
       });
+      var _wuSpaces = null;
+      function wuLoadSpaces() {   // → Promise<[{name,label}]> : every data space the user can see + the one the page is on
+        if (_wuSpaces) return Promise.resolve(_wuSpaces);
+        var found = {};
+        function addRecs(rv) { (function walk(o, d) { if (!o || typeof o !== "object" || d > 10) return; if (Array.isArray(o)) { o.forEach(function (x) { walk(x, d + 1); }); return; }
+          var f = o.fields; if (f && typeof f === "object" && f.Name) { var n = f.Name.value != null ? f.Name.value : f.Name; if (typeof n === "string" && n) found[n] = found[n] || (f.MasterLabel && (f.MasterLabel.value || f.MasterLabel)) || ""; }
+          for (var k in o) walk(o[k], d + 1); })(rv, 0); }
+        function viewsOf(rv) { var out = []; (function walk(o, d) { if (!o || typeof o !== "object" || d > 12) return; if (Array.isArray(o)) { o.forEach(function (x) { walk(x, d + 1); }); return; }
+          if (typeof o.apiName === "string" && typeof o.label === "string") out.push(o.apiName); for (var k in o) walk(o[k], d + 1); })(rv, 0); return out; }
+        return wuPost([{ descriptor: "aura://ListUiController/ACTION$getListInfosByObjectName", params: { objectApiName: "DataSpace", pageSize: 100, q: "" } }]).then(function (r) {
+          var views = r[0].state === "SUCCESS" ? viewsOf(r[0].returnValue).filter(function (v) { return !/recent/i.test(v); }) : [];
+          views = views.concat(["All", "__Recent"]);
+          var i = 0;
+          function next() {
+            if (i >= views.length) return Promise.resolve();
+            var v = views[i++];
+            function q(fields) { return wuPost([{ descriptor: "aura://ListUiController/ACTION$postListRecordsByName", params: { objectApiName: "DataSpace", listViewApiName: v, listRecordsQuery: { fields: fields, pageSize: 50 } } }]).then(function (x) { if (x[0].state !== "SUCCESS") throw new Error("x"); addRecs(x[0].returnValue); }); }
+            return q(["DataSpace.Id", "DataSpace.Name", "DataSpace.MasterLabel"]).catch(function () { return q(["DataSpace.Id", "DataSpace.Name"]); }).catch(function () {}).then(next);
+          }
+          return next();
+        }, function () {}).then(function () {
+          try { if (_auraSniff && _auraSniff.dataSpace) found[_auraSniff.dataSpace] = found[_auraSniff.dataSpace] || ""; } catch (e) {}
+          found["default"] = found["default"] || "";
+          _wuSpaces = Object.keys(found).sort(function (a, b) { return a === "default" ? -1 : b === "default" ? 1 : a.localeCompare(b); }).map(function (n) { return { name: n, label: found[n] }; });
+          return _wuSpaces;
+        });
+      }
       function el(tag, css, txt) { var e = document.createElement(tag); if (css) e.style.cssText = css; if (txt != null) e.textContent = txt; return e; }
       function wuToTsv(res) {
         var rows = [["Type", "Name", "Id", "Where used"]];
@@ -26399,7 +26426,21 @@ processJSON();
         var form = el("div", "padding:12px 16px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;");
         function inp(ph, v) { var i = el("input", "padding:6px 8px;border-radius:6px;border:1px solid #334155;background:#020617;color:#e2e8f0;min-width:0;"); i.placeholder = ph; i.value = v || ""; return i; }
         var fIn = inp("Field API name, e.g. Email__c", field), oIn = inp("Object API name (optional)", obj), dIn = inp("Data space (for mappings)", (_auraSniff && _auraSniff.dataSpace) || "default");
-        form.appendChild(fIn); form.appendChild(oIn); form.appendChild(dIn);
+        // Data space: a real dropdown of the org's data space API names (read through Salesforce's own list call), with a typed fallback.
+        var dsSel = el("select", "padding:6px 8px;border-radius:6px;border:1px solid #334155;background:#020617;color:#e2e8f0;min-width:0;color-scheme:dark;");
+        dsSel.title = "Data space (API name) — used for Data Stream mappings";
+        function dsFill(list, pick) {
+          dsSel.textContent = "";
+          var seen = {}, cur = pick || dIn.value || "default";
+          list.concat([{ name: cur }]).forEach(function (d) { if (!d.name || seen[d.name]) return; seen[d.name] = 1; var o = document.createElement("option"); o.value = d.name; o.textContent = d.name + (d.label && d.label !== d.name ? "  (" + d.label + ")" : ""); dsSel.appendChild(o); });
+          var ot = document.createElement("option"); ot.value = "__other__"; ot.textContent = "Other… (type the API name)"; dsSel.appendChild(ot);
+          dsSel.value = cur; dIn.value = cur; dIn.style.display = "none";
+        }
+        dsSel.onchange = function () { if (dsSel.value === "__other__") { dIn.style.display = ""; dIn.value = ""; dIn.focus(); } else { dIn.style.display = "none"; dIn.value = dsSel.value; } };
+        dsFill([], dIn.value);
+        wuLoadSpaces().then(function (list) { dsFill(list, dIn.value); }, function () {});
+        form.appendChild(fIn); form.appendChild(oIn);
+        var dsWrap = el("div", "display:flex;flex-direction:column;gap:4px;min-width:0;"); dsWrap.appendChild(dsSel); dsWrap.appendChild(dIn); form.appendChild(dsWrap);
         var checks = {}, trow = el("div", "grid-column:1/-1;display:flex;flex-wrap:wrap;gap:12px;color:#cbd5e1;");
         wuCore.ORDER.forEach(function (k) { var lb = el("label", "display:flex;gap:4px;align-items:center;cursor:pointer;"), c = document.createElement("input"); c.type = "checkbox"; c.checked = true; c.style.cssText = "width:16px;height:16px;accent-color:#22c55e;color-scheme:dark;cursor:pointer;"; checks[k] = c; lb.appendChild(c); lb.appendChild(document.createTextNode(wuCore.TYPES[k].label)); trow.appendChild(lb); });
         form.appendChild(trow);
