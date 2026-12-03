@@ -17,7 +17,7 @@ const LISTS = { MarketSegment: SEG, IdentityResolution: IR, MktCalculatedInsight
 function act(a) {
   const d = a.descriptor.split("ACTION$")[1], p = a.params || {}, S = (rv) => ({ state: "SUCCESS", returnValue: rv });
   if (d === "getListInfosByObjectName" && p.objectApiName === "DataSpace") return S({ lists: [{ apiName: "AllDataSpaces", label: "All Data Spaces" }] });
-  if (d === "postListRecordsByName" && p.objectApiName === "DataSpace") return p.listViewApiName === "AllDataSpaces" ? S({ records: [{ id: "0vhA", fields: { Name: { value: "default" }, MasterLabel: { value: "Default" } } }, { id: "0vhB", fields: { Name: { value: "Sales_Space" }, MasterLabel: { value: "Sales Space" } } }], nextPageToken: null }) : { state: "ERROR", error: [{ message: "no view" }] };
+  if (d === "postListRecordsByName" && p.objectApiName === "DataSpace") return p.listViewApiName === "AllDataSpaces" ? S({ records: [{ id: "0vhA", apiName: "DataSpace", fields: { Name: { value: "default" }, MasterLabel: { value: "Default" }, CreatedBy: { value: { apiName: "User", fields: { Name: { value: "Some Person" } } } } } }, { id: "0vhB", apiName: "DataSpace", fields: { Name: { value: "Sales_Space" }, MasterLabel: { value: "Sales Space" } } }, { id: "005X", apiName: "User", fields: { Name: { value: "Automated Process" } } }], nextPageToken: null }) : { state: "ERROR", error: [{ message: "no view" }] };
   if (d === "getListInfosByObjectName") return S({ lists: p.objectApiName === "MarketSegment" ? [{ apiName: "All_MarketSegments", label: "All Segments" }, { apiName: "__Recent", label: "Recently Viewed" }] : [{ apiName: "__Recent", label: "Recently Viewed" }] });
   if (d === "postListRecordsByName") {
     const ids = LISTS[p.objectApiName] || []; const v = p.listViewApiName;
@@ -70,7 +70,7 @@ function act(a) {
     ok("panel opens", await ev("!!document.getElementById('dc-wu-panel')"));
     await sleep(300);
     const opts = await ev("JSON.stringify([...document.querySelectorAll('#dc-wu-panel select option')].map(o=>o.value))");
-    ok("data space dropdown lists the org's data space API names", /"default"/.test(opts) && /"Sales_Space"/.test(opts) && /__other__/.test(opts), opts);
+    ok("data space dropdown lists the org's data space API names", /"default"/.test(opts) && /"Sales_Space"/.test(opts) && /__other__/.test(opts) && !/Some Person|Automated Process/.test(opts), opts);
     await ev("(()=>{const s=document.querySelector('#dc-wu-panel select');s.value='Sales_Space';s.dispatchEvent(new Event('change'))})()");
     ok("choosing a space feeds the scan input", await ev("[...document.querySelectorAll('#dc-wu-panel input')].find(i=>i.type==='text'&&i.value==='Sales_Space')?'y':'n'")==="y");
     await ev("[...document.querySelectorAll('#dc-wu-panel button')].find(b=>b.textContent==='Scan').click()");

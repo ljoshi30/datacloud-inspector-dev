@@ -26376,7 +26376,8 @@ processJSON();
         if (_wuSpaces) return Promise.resolve(_wuSpaces);
         var found = {};
         function addRecs(rv) { (function walk(o, d) { if (!o || typeof o !== "object" || d > 10) return; if (Array.isArray(o)) { o.forEach(function (x) { walk(x, d + 1); }); return; }
-          var f = o.fields; if (f && typeof f === "object" && f.Name) { var n = f.Name.value != null ? f.Name.value : f.Name; if (typeof n === "string" && n) found[n] = found[n] || (f.MasterLabel && (f.MasterLabel.value || f.MasterLabel)) || ""; }
+          if (typeof o.apiName === "string" && o.apiName !== "DataSpace" && o.fields) return;   // a User / lookup record that rode along — NOT a data space
+          var f = o.fields; if (f && typeof f === "object" && f.Name) { var n = f.Name.value != null ? f.Name.value : f.Name; if (typeof n === "string" && n) found[n] = found[n] || (f.MasterLabel && (f.MasterLabel.value || f.MasterLabel)) || ""; return; }   // a record: take its own Name, never look inside it (lookups like CreatedBy hold other records)
           for (var k in o) walk(o[k], d + 1); })(rv, 0); }
         function viewsOf(rv) { var out = []; (function walk(o, d) { if (!o || typeof o !== "object" || d > 12) return; if (Array.isArray(o)) { o.forEach(function (x) { walk(x, d + 1); }); return; }
           if (typeof o.apiName === "string" && typeof o.label === "string") out.push(o.apiName); for (var k in o) walk(o[k], d + 1); })(rv, 0); return out; }
