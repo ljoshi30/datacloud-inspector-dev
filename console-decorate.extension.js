@@ -26254,8 +26254,9 @@ processJSON();
       function runType(k) {
         var t = TYPES[k], st = stats[k] = { listed: 0, read: 0, failed: 0, cached: 0, errors: [] };
         var idsP;
-        if (k === "activation") {
-          idsP = ensureSegs().then(function (segs) {
+        if (k === "activation") {   // list activations directly (standard list API) AND via each segment's history; union of both
+          var direct = {}, directP = listIds(t, warnings, notes).then(function (m) { direct = m || {}; }, function () {});
+          idsP = directP.then(ensureSegs).then(function (segs) {
             var acts = {}, ids = Object.keys(segs);
             prog({ type: k, phase: "finding activations", done: 0, total: ids.length });
             var d = 0, histOk = 0, histBad = 0, histErr = "";
@@ -26265,6 +26266,7 @@ processJSON();
                 if (r.state === "SUCCESS") { var h = harvest(r.returnValue, "85R"); Object.keys(h).forEach(function (a) { if (!acts[a] || !acts[a] && h[a]) acts[a] = h[a]; }); }
               }).then(function () { prog({ type: k, phase: "finding activations", done: ++d, total: ids.length }); });
             }, stop).then(function () {
+              Object.keys(direct).forEach(function (a) { if (!(a in acts) || (!acts[a] && direct[a])) acts[a] = direct[a]; });
               if (!Object.keys(acts).length) warnings.push("Activations: asked " + ids.length + " segments for their activations — " + histOk + " answered with none, " + histBad + " failed" + (histErr ? " (" + histErr + ")" : "") + ". " + (histBad ? "Result UNKNOWN." : "So no activation exists on these segments."));
               return acts;
             });
