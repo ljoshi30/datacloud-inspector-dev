@@ -26000,6 +26000,355 @@ processJSON();
     // The capture fires on the first FAB-open per feature per day (silent Firestore write).
   })();
 
+  /* @strip:start dev */
+  /* ── "Where is this used?" (dev-only) ─────────────────────────────────────────────────────────────
+   * Before deleting a field or removing a mapping: lists every Segment, Identity Resolution ruleset,
+   * Calculated Insight, Activation and Data-Stream mapping whose DEFINITION mentions the field.
+   * How: the page's OWN Aura calls (same session/creds the other features reuse) are replayed per
+   * component, the returned definition is tokenised and searched. READ-ONLY: only get/load/list
+   * actions are sent; nothing is written to Salesforce. Results are cached (15 min) so a second field
+   * is answered with no network. HONEST LIMITS are surfaced in the panel (unreadable components,
+   * which list view was used) — "0 found" is only shown together with how many were actually read.
+   * The CORE (between the WU-CORE markers) has no DOM/closure dependencies so tests can run it. */
+  /* WU-CORE-BEGIN */
+  function dcWhereUsedCore(env) {
+    var D = {
+      items: "serviceComponent://ui.force.components.controllers.lists.listViewDataManager.ListViewDataManagerController/ACTION$getItems",
+      listInfos: "aura://ListUiController/ACTION$getListInfosByObjectName",
+      gvp: "serviceComponent://ui.force.components.controllers.recordGlobalValueProvider.RecordGvpController/ACTION$getRecord",
+      irRecon: "serviceComponent://ui.cdp.components.controllers.identityResolution.IdentityResolutionController/ACTION$getReconciliationRules",
+      irMatch: "serviceComponent://ui.cdp.components.controllers.identityResolution.IdentityResolutionController/ACTION$getMatchRules",
+      ci: "serviceComponent://ui.cdp.components.controllers.CalculatedInsightController/ACTION$getCalculatedInsightRecordDetails",
+      actHist: "serviceComponent://ui.cdp.components.controllers.MarketSegmentActivationController/ACTION$loadMarketSegmentActivationsHistory",
+      actLoad: "serviceComponent://ui.cdp.components.controllers.MarketSegmentActivationController/ACTION$load",
+      dse: "serviceComponent://ui.cdp.components.controllers.datastreams.DataModelingController/ACTION$getDSE"
+    };
+    var DM = "serviceComponent://ui.cdp.components.controllers.datastreams.DataModelingController/ACTION$";
+    var TYPES = {
+      segment:    { key: "segment",    label: "Segments",             entity: "MarketSegment",           prefix: "1sg" },
+      ir:         { key: "ir",         label: "Identity Resolution",  entity: "IdentityResolution",      prefix: "1ir" },
+      ci:         { key: "ci",         label: "Calculated Insights",  entity: "MktCalculatedInsight",    prefix: "0kX" },
+      activation: { key: "activation", label: "Activations",          entity: "MarketSegmentActivation", prefix: "85R" },
+      mapping:    { key: "mapping",    label: "Data Stream mappings", entity: "DataStream",              prefix: "1ds" }
+    };
+    var ORDER = ["segment", "ir", "ci", "activation", "mapping"];
+    var TTL = 15 * 60 * 1000, PAGE = 50, PAGE_CAP = 2000, LIMIT = 3;
+
+    function errMsg(r) { try { return (r.error && r.error[0] && r.error[0].message) || r.state || "failed"; } catch (e) { return "failed"; } }
+    function val(v) { if (v == null) return ""; if (typeof v === "string") return v; if (typeof v === "object") return String(v.value != null ? v.value : (v.displayValue || "")); return String(v); }
+    function tokensOf(rv) {   // every identifier-like word of the definition, lower-cased (escaped \n \r \t must not glue to the next word)
+      var txt = (typeof rv === "string" ? rv : JSON.stringify(rv)) || "", out = {};
+      var m, re = /[A-Za-z_][A-Za-z0-9_]*/g;
+      txt = txt.replace(/\\[nrt]/g, " ");
+      while ((m = re.exec(txt))) out[m[0].toLowerCase()] = 1;
+      return out;
+    }
+    function harvest(rv, prefix) {   // {id: name} of every record id with this key prefix, wherever it sits in the response
+      var out = {}, idRe = new RegExp("^" + prefix + "[A-Za-z0-9]{12,15}$");
+      (function walk(o, d) {
+        if (!o || typeof o !== "object" || d > 14) return;
+        if (Array.isArray(o)) { o.forEach(function (x) { walk(x, d + 1); }); return; }
+        var id = "";
+        ["Id", "id", "recordId"].forEach(function (k) { var v = val(o[k]); if (!id && idRe.test(v)) id = v; });
+        if (id) {
+          var f = o.fields || {};
+          var nm = val(o.Name) || val(o.name) || val(o.MasterLabel) || val(f.Name) || val(f.MasterLabel) || val(o.label);
+          if (!(id in out) || (!out[id] && nm)) out[id] = nm;
+        }
+        for (var k in o) walk(o[k], d + 1);
+      })(rv, 0);
+      var txt = JSON.stringify(rv) || "", m, g = new RegExp("(?:^|[^A-Za-z0-9])(" + prefix + "[A-Za-z0-9]{12,15})(?![A-Za-z0-9])", "g");
+      while ((m = g.exec(txt))) if (!(m[1] in out)) out[m[1]] = "";
+      return out;
+    }
+    function pickAllList(rv) {   // the "All …" list view's api name, else ""
+      var best = "", bestScore = 0;
+      (function walk(o, d) {
+        if (!o || typeof o !== "object" || d > 12) return;
+        if (Array.isArray(o)) { o.forEach(function (x) { walk(x, d + 1); }); return; }
+        if (typeof o.apiName === "string" && typeof o.label === "string") {
+          var s = 0;
+          if (/^all\b/i.test(o.label)) s = 3; else if (/^all/i.test(o.apiName)) s = 2;
+          if (/recent|my |owned/i.test(o.label)) s = 0;
+          if (s > bestScore) { bestScore = s; best = o.apiName; }
+        }
+        for (var k in o) walk(o[k], d + 1);
+      })(rv, 0);
+      return best;
+    }
+    function mappingTriples(rv) {
+      var out = [];
+      (function walk(o, d) {
+        if (!o || typeof o !== "object" || d > 20) return;
+        if (Array.isArray(o)) { o.forEach(function (x) { walk(x, d + 1); }); return; }
+        var s = o.source, t = o.target;
+        if (s && t && typeof s === "object" && typeof t === "object" && typeof s.fieldName === "string" && typeof t.fieldName === "string")
+          out.push({ se: String(s.entityName || ""), sf: s.fieldName, te: String(t.entityName || ""), tf: t.fieldName });
+        for (var k in o) walk(o[k], d + 1);
+      })(rv, 0);
+      return out;
+    }
+    function pool(items, fn, stop) {   // run fn over items, LIMIT at a time, honouring stop()
+      return new Promise(function (resolve) {
+        var i = 0, active = 0, done = 0;
+        if (!items.length) { resolve(); return; }
+        (function next() {
+          while (active < LIMIT && i < items.length && !stop()) {
+            (function (it) { active++; Promise.resolve().then(function () { return fn(it); }).catch(function () {}).then(function () { active--; done++; next(); }); })(items[i++]);
+          }
+          if (active === 0 && (i >= items.length || stop())) resolve();
+        })();
+      });
+    }
+    function listIds(t, warnings) {
+      var all = {};
+      function page(filter, offset) {
+        return env.call(D.items, { filterName: filter, entityName: t.entity, pageSize: PAGE, layoutType: "SEARCH", sortBy: null, getCount: false, enableRowActions: false, offset: offset }).then(function (r) {
+          if (r.state !== "SUCCESS") throw new Error(errMsg(r));
+          var h = harvest(r.returnValue, t.prefix), fresh = 0, n = Object.keys(h).length;
+          Object.keys(h).forEach(function (id) { if (!(id in all)) { all[id] = h[id]; fresh++; } else if (!all[id] && h[id]) all[id] = h[id]; });
+          if (!fresh || n < PAGE || offset + PAGE >= PAGE_CAP) return;
+          return page(filter, offset + PAGE);
+        });
+      }
+      return env.call(D.listInfos, { objectApiName: t.entity, pageSize: 100, q: "" }).then(function (r) { return r.state === "SUCCESS" ? pickAllList(r.returnValue) : ""; }, function () { return ""; }).then(function (allName) {
+        var filters = []; if (allName) filters.push(allName); filters.push("__Recent");
+        var idx = 0;
+        function tryNext() {
+          if (idx >= filters.length) return Promise.resolve(all);
+          var f = filters[idx++]; all = {};
+          return page(f, 0).then(function () {
+            if (!Object.keys(all).length) return tryNext();
+            if (f === "__Recent") warnings.push(t.label + ": no complete list view was found, so only RECENTLY VIEWED items were listed — open the missing ones in Salesforce once and rescan.");
+            return all;
+          }, function (e) { if (idx >= filters.length) throw e; return tryNext(); });
+        }
+        return tryNext();
+      });
+    }
+    function readEntry(t, id, ctx) {   // → Promise<entry>; entry = { at, parts:[{tag,tokens}] } or { at, maps:[...] }
+      var key = t.key + ":" + id, c = env.store[key];
+      if (c && env.now() - c.at < TTL) { ctx.cached++; return Promise.resolve(c); }
+      var p;
+      if (t.key === "segment") {
+        var variants = [
+          id + ".undefined.null.null.null.Name,IncludeCriteria,ExcludeCriteria.VIEW.true.null.Name",
+          id + ".undefined.null.null.null.IncludeCriteria,ExcludeCriteria,MarketSegmentType,SegmentStatus.VIEW.true.null.SegmentOn;2DeveloperName,Name"
+        ];
+        var vi = 0;
+        p = (function tryV() {
+          return env.call(D.gvp, { recordDescriptor: variants[vi] }).then(function (r) {
+            var ok = r.state === "SUCCESS" && /includecriteria/i.test(JSON.stringify(r.returnValue) || "");
+            if (!ok) { if (++vi < variants.length) return tryV(); throw new Error(r.state === "SUCCESS" ? "criteria not in response" : errMsg(r)); }
+            return { parts: [{ tag: "segment criteria", tokens: tokensOf(r.returnValue) }] };
+          });
+        })();
+      } else if (t.key === "ir") {
+        p = Promise.all([env.call(D.irRecon, { identityResolutionId: id }), env.call(D.irMatch, { identityResolutionId: id })]).then(function (rs) {
+          if (rs[0].state !== "SUCCESS" && rs[1].state !== "SUCCESS") throw new Error(errMsg(rs[0]));
+          var parts = [];
+          if (rs[0].state === "SUCCESS") parts.push({ tag: "reconciliation rule", tokens: tokensOf(rs[0].returnValue) });
+          if (rs[1].state === "SUCCESS") parts.push({ tag: "match rule", tokens: tokensOf(rs[1].returnValue) });
+          return { parts: parts, partial: rs[0].state !== "SUCCESS" || rs[1].state !== "SUCCESS" };
+        });
+      } else if (t.key === "ci") {
+        p = env.call(D.ci, { recordId: id }).then(function (r) {
+          if (r.state !== "SUCCESS") throw new Error(errMsg(r));
+          var tk = tokensOf(r.returnValue);
+          if (!Object.keys(tk).length) throw new Error("empty definition");
+          return { parts: [{ tag: "SQL / definition", tokens: tk }] };
+        });
+      } else if (t.key === "activation") {
+        p = env.call(D.actLoad, { marketSegmentActivationId: id }).then(function (r) {
+          if (r.state !== "SUCCESS") throw new Error(errMsg(r));
+          return { parts: [{ tag: "activation attribute", tokens: tokensOf(r.returnValue) }] };
+        });
+      } else {
+        p = env.call(D.dse, { recordId: id, dataSpaceName: ctx.dataSpace }).then(function (r) {
+          if (r.state === "SUCCESS") return r;
+          return env.callMany([
+            { descriptor: DM + "checkEditAccess", params: {} }, { descriptor: DM + "getIsAgentMappingEnabled", params: {} },
+            { descriptor: D.dse, params: { recordId: id, dataSpaceName: ctx.dataSpace } }, { descriptor: DM + "getDataLakeObjectIds", params: { dataspaceName: ctx.dataSpace } },
+            { descriptor: DM + "getWarningLevelFieldMappings", params: {} }, { descriptor: DM + "isSingularityDeveloperExperienceEnabled", params: {} },
+            { descriptor: DM + "isFQKOrgValueEnabled", params: {} }
+          ]).then(function (rs) { if (rs[2].state !== "SUCCESS") throw new Error(errMsg(rs[2])); return rs[2]; });
+        }).then(function (r) { return { maps: mappingTriples(r.returnValue) }; });
+      }
+      return p.then(function (e) { e.at = env.now(); env.store[key] = e; return e; });
+    }
+    function hitsOf(t, entry, field, obj) {   // → [detail strings]
+      var f = field.toLowerCase(), o = (obj || "").toLowerCase(), out = [];
+      if (entry.maps) {
+        entry.maps.forEach(function (m) {
+          var s = m.sf.toLowerCase() === f && (!o || m.se.toLowerCase() === o), tg = m.tf.toLowerCase() === f && (!o || m.te.toLowerCase() === o);
+          if (s || tg) out.push("Source " + m.se + "." + m.sf + "  →  Target " + m.te + "." + m.tf);
+        });
+        return out;
+      }
+      (entry.parts || []).forEach(function (p) {
+        if (!p.tokens[f]) return;
+        out.push(p.tag + (o && !p.tokens[o] ? " (field name matches; object not shown in this definition)" : ""));
+      });
+      return out;
+    }
+    function scan(opts) {
+      var field = String(opts.field || "").trim(), obj = String(opts.object || "").trim();
+      var want = (opts.types && opts.types.length ? opts.types : ORDER).filter(function (k) { return TYPES[k]; });
+      var stop = opts.isCancelled || function () { return false; }, prog = opts.onProgress || function () {};
+      var results = [], warnings = [], stats = {}, segIds = null;
+      if (!field) return Promise.reject(new Error("Enter a field API name."));
+      var needSeg = want.indexOf("segment") >= 0 || want.indexOf("activation") >= 0;
+      function ensureSegs() {
+        if (segIds) return Promise.resolve(segIds);
+        return listIds(TYPES.segment, warnings).then(function (m) { segIds = m; return m; });
+      }
+      function runType(k) {
+        var t = TYPES[k], st = stats[k] = { listed: 0, read: 0, failed: 0, cached: 0, errors: [] };
+        var idsP;
+        if (k === "activation") {
+          idsP = ensureSegs().then(function (segs) {
+            var acts = {}, ids = Object.keys(segs);
+            prog({ type: k, phase: "finding activations", done: 0, total: ids.length });
+            var d = 0;
+            return pool(ids, function (sid) {
+              return env.call(D.actHist, { MarketSegmentActivationsHistoryUiRequest: { marketSegmentId: sid, pageSize: 35, pageToken: null, page: 1 } }).then(function (r) {
+                if (r.state === "SUCCESS") { var h = harvest(r.returnValue, "85R"); Object.keys(h).forEach(function (a) { if (!acts[a] || !acts[a] && h[a]) acts[a] = h[a]; }); }
+              }).then(function () { prog({ type: k, phase: "finding activations", done: ++d, total: ids.length }); });
+            }, stop).then(function () { return acts; });
+          });
+        } else if (k === "segment") idsP = ensureSegs();
+        else idsP = listIds(t, warnings);
+        return idsP.then(function (idMap) {
+          var ids = Object.keys(idMap); st.listed = ids.length;
+          if (!ids.length) { warnings.push(t.label + ": none found to scan (empty list or the list could not be read)."); return; }
+          var ctx = { cached: 0, dataSpace: opts.dataSpace || "default" }, d = 0, aborted = false;
+          return pool(ids, function (id) {
+            if (aborted) return;
+            return readEntry(t, id, ctx).then(function (entry) {
+              st.read++;
+              var hits = hitsOf(t, entry, field, obj);
+              if (entry.partial) st.errors.push(id + ": only part of the definition was readable");
+              if (hits.length) results.push({ type: k, typeLabel: t.label, id: id, name: idMap[id] || id, details: hits, url: "/lightning/r/" + t.entity + "/" + id + "/view" });
+            }, function (e) {
+              st.failed++; if (st.errors.length < 5) st.errors.push(id + ": " + (e && e.message || e));
+              if (st.failed >= 3 && st.read === 0) { aborted = true; st.aborted = true; warnings.push(t.label + ": stopped — the first " + st.failed + " reads all failed (" + (e && e.message || e) + "). Result for this type is UNKNOWN, not clean."); }
+            }).then(function () { prog({ type: k, phase: "reading", done: ++d, total: ids.length }); });
+          }, function () { return stop() || aborted; }).then(function () { st.cached = ctx.cached; });
+        }, function (e) { warnings.push(t.label + ": could not list components (" + (e && e.message || e) + "). Result for this type is UNKNOWN, not clean."); st.failed = -1; });
+      }
+      var chain = Promise.resolve();
+      want.forEach(function (k) { chain = chain.then(function () { if (stop()) return; prog({ type: k, phase: "starting", done: 0, total: 0 }); return runType(k); }); });
+      return chain.then(function () {
+        want.forEach(function (k) { var st = stats[k]; if (!st || st.failed <= 0) return;
+          if (st.read > 0) warnings.push(TYPES[k].label + ": " + st.failed + " of " + (st.read + st.failed) + " could not be read — they are NOT covered by this result (" + (st.errors[0] || "") + ").");
+          else if (!st.aborted) warnings.push(TYPES[k].label + ": all " + st.failed + " reads failed (" + (st.errors[0] || "") + "). Result for this type is UNKNOWN, not clean."); });
+        results.sort(function (a, b) { return ORDER.indexOf(a.type) - ORDER.indexOf(b.type) || String(a.name).localeCompare(String(b.name)); });
+        return { field: field, object: obj, results: results, warnings: warnings, stats: stats, cancelled: !!stop() };
+      });
+    }
+    return { scan: scan, tokensOf: tokensOf, harvest: harvest, pickAllList: pickAllList, mappingTriples: mappingTriples, TYPES: TYPES, ORDER: ORDER };
+  }
+  /* WU-CORE-END */
+
+  (function () {
+    try {
+      var _wuStore = {}, _wuCancel = false, _wuPanel = null, _wuLast = null;
+      function wuPost(list, retried) {
+        try { installAuraSniffer(); primeCredsFromAura(); } catch (e) {}
+        if (!haveCredsOnly()) return Promise.reject(new Error("Session not connected. Click anything in Salesforce (open a list or record), then retry."));
+        _auraQid = (_auraQid || 0) + 1; var q = _auraQid;
+        var acts = list.map(function (a, i) { return { id: "dcwu-" + q + "-" + i + ";a", descriptor: a.descriptor, callingDescriptor: "UNKNOWN", params: a.params }; });
+        var form = "message=" + encodeURIComponent(JSON.stringify({ actions: acts })) + "&aura.context=" + _auraSniff.context + "&aura.pageURI=" + (_auraSniff.pageURI || "") + "&aura.token=" + _auraSniff.token;
+        return fetch("/aura?r=" + q + "&dc.WhereUsed=1", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" }, body: form, credentials: "include" })
+          .then(function (r) { return r.text(); }).then(function (txt) {
+            var oos = dcOutOfSync(txt);
+            if (oos === "retry" && !retried) return wuPost(list, true);
+            if (oos) throw new Error(DC_OOS_MSG);
+            if (/aura:invalidSession|INVALID_SESSION/i.test(txt) && txt.indexOf('"actions"') < 0) throw new Error("Session expired. Run any action in Salesforce first.");
+            var j; try { j = JSON.parse(txt); } catch (e) { throw new Error("Response was not JSON."); }
+            var by = {}; (j.actions || []).forEach(function (a) { by[a.id] = a; });
+            return acts.map(function (a) { var r = by[a.id]; return r ? { state: r.state, returnValue: r.returnValue, error: r.error } : { state: "MISSING" }; });
+          });
+      }
+      var wuCore = dcWhereUsedCore({
+        store: _wuStore, now: function () { return Date.now(); },
+        call: function (d, p) { return wuPost([{ descriptor: d, params: p }]).then(function (a) { return a[0]; }); },
+        callMany: function (l) { return wuPost(l); }
+      });
+      function el(tag, css, txt) { var e = document.createElement(tag); if (css) e.style.cssText = css; if (txt != null) e.textContent = txt; return e; }
+      function wuToTsv(res) {
+        var rows = [["Type", "Name", "Id", "Where used"]];
+        res.results.forEach(function (r) { rows.push([r.typeLabel, r.name, r.id, r.details.join(" | ")]); });
+        return rows.map(function (r) { return r.join("\t"); }).join("\n");
+      }
+      function wuOpen(field, obj) {
+        if (_wuPanel) { _wuPanel.style.display = "flex"; if (field) _wuPanel.__set(field, obj); return; }
+        var ov = el("div", "position:fixed;inset:0;z-index:2147483647;background:rgba(2,6,23,.55);display:flex;align-items:center;justify-content:center;font:13px/1.45 -apple-system,sans-serif;");
+        var box = el("div", "width:min(760px,94vw);max-height:86vh;background:#0f172a;color:#e2e8f0;border-radius:14px;box-shadow:0 24px 64px rgba(0,0,0,.6);display:flex;flex-direction:column;overflow:hidden;");
+        var head = el("div", "display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid #1e293b;");
+        head.appendChild(el("div", "font-weight:700;font-size:15px;", "Where is this used?  (read-only)"));
+        var x = el("button", "border:none;background:none;color:#94a3b8;font-size:20px;cursor:pointer;", "×"); x.onclick = function () { _wuCancel = true; ov.style.display = "none"; };
+        head.appendChild(x); box.appendChild(head);
+        var form = el("div", "padding:12px 16px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;");
+        function inp(ph, v) { var i = el("input", "padding:6px 8px;border-radius:6px;border:1px solid #334155;background:#020617;color:#e2e8f0;min-width:0;"); i.placeholder = ph; i.value = v || ""; return i; }
+        var fIn = inp("Field API name, e.g. Email__c", field), oIn = inp("Object API name (optional)", obj), dIn = inp("Data space (for mappings)", (_auraSniff && _auraSniff.dataSpace) || "default");
+        form.appendChild(fIn); form.appendChild(oIn); form.appendChild(dIn);
+        var checks = {}, trow = el("div", "grid-column:1/-1;display:flex;flex-wrap:wrap;gap:12px;color:#cbd5e1;");
+        wuCore.ORDER.forEach(function (k) { var lb = el("label", "display:flex;gap:4px;align-items:center;cursor:pointer;"), c = document.createElement("input"); c.type = "checkbox"; c.checked = true; checks[k] = c; lb.appendChild(c); lb.appendChild(document.createTextNode(wuCore.TYPES[k].label)); trow.appendChild(lb); });
+        form.appendChild(trow);
+        var brow = el("div", "grid-column:1/-1;display:flex;gap:8px;flex-wrap:wrap;");
+        function btn(t, primary) { return el("button", "border:none;border-radius:6px;padding:6px 12px;cursor:pointer;font-weight:600;" + (primary ? "background:#22c55e;color:#052e16;" : "background:#334155;color:#e2e8f0;"), t); }
+        var go = btn("Scan", true), cancel = btn("Cancel"), copy = btn("Copy results"), clr = btn("Clear cache");
+        [go, cancel, copy, clr].forEach(function (b) { brow.appendChild(b); }); form.appendChild(brow); box.appendChild(form);
+        var status = el("div", "padding:0 16px 6px;color:#fbbf24;", "Ready. Nothing is changed in Salesforce.");
+        var bar = el("div", "margin:0 16px 8px;height:4px;background:#1e293b;border-radius:2px;overflow:hidden;"), fill = el("div", "height:100%;width:0;background:#22c55e;transition:width .2s;"); bar.appendChild(fill);
+        var out = el("div", "padding:0 16px 14px;overflow:auto;flex:1;");
+        box.appendChild(status); box.appendChild(bar); box.appendChild(out); ov.appendChild(box); document.body.appendChild(ov);
+        ov.__set = function (f, o) { fIn.value = f || ""; oIn.value = o || ""; };
+        _wuPanel = ov;
+        cancel.onclick = function () { _wuCancel = true; status.textContent = "Cancelling…"; };
+        clr.onclick = function () { Object.keys(_wuStore).forEach(function (k) { delete _wuStore[k]; }); status.textContent = "Cache cleared."; };
+        copy.onclick = function () { if (_wuLast) { try { navigator.clipboard.writeText(wuToTsv(_wuLast)); status.textContent = "Copied " + _wuLast.results.length + " rows."; } catch (e) {} } };
+        function render(res) {
+          out.textContent = "";
+          var total = 0, counts = {}; res.results.forEach(function (r) { counts[r.type] = (counts[r.type] || 0) + 1; total++; });
+          var cov = wuCore.ORDER.filter(function (k) { return res.stats[k]; }).map(function (k) { var s = res.stats[k]; return wuCore.TYPES[k].label + ": read " + s.read + " of " + s.listed + (s.cached ? " (" + s.cached + " cached)" : ""); }).join("  ·  ");
+          out.appendChild(el("div", "font-weight:700;margin:6px 0;color:" + (total ? "#f87171" : "#4ade80") + ";", total ? total + " place" + (total === 1 ? "" : "s") + " use " + res.field : "No place found that uses " + res.field + " (among what could be read)"));
+          out.appendChild(el("div", "color:#94a3b8;font-size:11px;margin-bottom:8px;", "Coverage — " + cov));
+          res.warnings.forEach(function (w) { out.appendChild(el("div", "color:#fbbf24;font-size:12px;margin:2px 0;", "⚠ " + w)); });
+          var lastT = "";
+          res.results.forEach(function (r) {
+            if (r.typeLabel !== lastT) { lastT = r.typeLabel; out.appendChild(el("div", "margin:10px 0 4px;color:#7dd3fc;font-weight:700;", r.typeLabel + " (" + counts[r.type] + ")")); }
+            var row = el("div", "padding:6px 8px;background:#111c33;border-radius:6px;margin-bottom:4px;");
+            var a = el("a", "color:#e2e8f0;font-weight:600;text-decoration:underline;", r.name); a.href = r.url; a.target = "_blank"; a.rel = "noopener";
+            row.appendChild(a); row.appendChild(el("span", "color:#64748b;margin-left:8px;font-size:11px;", r.id));
+            r.details.forEach(function (d) { row.appendChild(el("div", "color:#cbd5e1;font-size:12px;", d)); });
+            out.appendChild(row);
+          });
+        }
+        go.onclick = function () {
+          var types = wuCore.ORDER.filter(function (k) { return checks[k].checked; });
+          _wuCancel = false; go.disabled = true; out.textContent = ""; fill.style.width = "0";
+          wuCore.scan({ field: fIn.value, object: oIn.value, dataSpace: dIn.value.trim() || "default", types: types, isCancelled: function () { return _wuCancel; },
+            onProgress: function (p) { status.textContent = wuCore.TYPES[p.type].label + " — " + p.phase + (p.total ? " " + p.done + "/" + p.total : ""); fill.style.width = (p.total ? Math.round(p.done / p.total * 100) : 0) + "%"; } })
+            .then(function (res) { _wuLast = res; status.textContent = res.cancelled ? "Cancelled — partial result below." : "Done."; fill.style.width = "100%"; render(res); },
+              function (e) { status.textContent = "Error: " + (e && e.message || e); })
+            .then(function () { go.disabled = false; });
+        };
+        if (field) _wuPanel.__set(field, obj);
+      }
+      window.__dcWhereUsed = { open: wuOpen, core: wuCore, cache: _wuStore };
+      function wuFab() {
+        if (document.getElementById("dc-wu-fab") || !document.body) return;
+        var b = el("button", "position:fixed;bottom:24px;left:76px;z-index:2147483645;width:44px;height:44px;border-radius:50%;border:none;cursor:pointer;background:linear-gradient(135deg,#f59e0b,#b45309);box-shadow:0 4px 18px rgba(180,83,9,.5);color:#fff;font:700 18px sans-serif;", "?");
+        b.id = "dc-wu-fab"; b.title = "Where is this field used? (segments, IR, CIs, activations, mappings)"; b.onclick = function () { wuOpen(); };
+        document.body.appendChild(b);
+      }
+      wuFab();
+    } catch (e) {}
+  })();
+  /* @strip:end */
+
   // SAFETY NET: start the SPA navigation watcher unconditionally, regardless of which
   // launcher path ran (or if the FAB was created by a delayed retry/observer). The poll
   // tears the FAB down the instant the URL changes, ending its scope. Idempotent — the

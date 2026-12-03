@@ -18840,7 +18840,7 @@ processJSON();
     // worker writes the doc server-side. Used ONLY after we've LEARNED this org blocks the silent write
     // (so permissive orgs never see a tab). window.open must fire synchronously on the click gesture.
     var PING_ENABLED  = true;      // LIVE — silent Firestore write (no tab). Opt-out + per-feature/day throttle still apply.
-    var PING_VERSION  = "1.2.727"; // replaced per build by build.js (coarse, not identifying)
+    var PING_VERSION  = "1.2.728"; // replaced per build by build.js (coarse, not identifying)
     // Which build is this ping coming from? Public build keeps "public"; the @strip block below
     // overrides it to "dev" ONLY in the full/dev build (strip removes the override for public).
     var PING_BUILD    = "public";
@@ -19052,6 +19052,8 @@ processJSON();
     // on the install page's Privacy section.
     // The capture fires on the first FAB-open per feature per day (silent Firestore write).
   })();
+
+  /* [in-development features removed from public build] */
 
   // SAFETY NET: start the SPA navigation watcher unconditionally, regardless of which
   // launcher path ran (or if the FAB was created by a delayed retry/observer). The poll

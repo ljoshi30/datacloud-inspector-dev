@@ -1,0 +1,69 @@
+// Where-used core — BEHAVIOR test: extracts the real dcWhereUsedCore from the source and runs it against a fake Salesforce.
+//   node test/where-used.test.js
+const fs = require("fs"), path = require("path");
+const src = fs.readFileSync(path.join(__dirname, "..", "console-decorate.extension.js"), "utf8");
+const m = /\/\* WU-CORE-BEGIN \*\/([\s\S]*?)\/\* WU-CORE-END \*\//.exec(src);
+if (!m) { console.log("✗ core markers missing"); process.exit(1); }
+const core = new Function(m[1] + "; return dcWhereUsedCore;")();
+let pass = 0, fail = 0;
+const ok = (n, c, x) => { c ? (pass++, console.log("  ✓ " + n)) : (fail++, console.log("  ✗ " + n + (x ? " → " + x : ""))); };
+const F = "Account_Notes__c", O = "UnifiedIndividual__dlm";
+const SEG = ["1sgAAAAAAAAAAAA1", "1sgAAAAAAAAAAAA2"], IR = ["1irAAAAAAAAAAAA1"], CI = ["0kXAAAAAAAAAAAA1", "0kXAAAAAAAAAAAA2"], ACT = ["85RAAAAAAAAAAAA1"], DS = ["1dsAAAAAAAAAAAA1", "1dsAAAAAAAAAAAA2"];
+function mk(over) {
+  const calls = [];
+  const env = { store: {}, now: () => Date.now(), calls,
+    call(d, p) { calls.push(d.split("/ACTION$")[1]); const o = over && over(d, p); if (o) return Promise.resolve(o);
+      const a = d.split("/ACTION$")[1], S = (rv) => ({ state: "SUCCESS", returnValue: rv });
+      if (a === "getListInfosByObjectName") return Promise.resolve(S({ lists: [{ apiName: "__Recent", label: "Recently Viewed" }, { apiName: "AllItems", label: "All Items" }] }));
+      if (a === "getItems") { const e = p.entityName, ids = { MarketSegment: SEG, IdentityResolution: IR, MktCalculatedInsight: CI, DataStream: DS }[e] || [];
+        return Promise.resolve(S({ result: p.offset ? [] : ids.map((id, i) => ({ record: { Id: id, Name: e + " #" + i } })) })); }
+      if (a === "getRecord") return Promise.resolve(S({ record: "{\\\"IncludeCriteria\\\":\\\"{\\\\\\\"objectApiName\\\\\\\":\\\\\\\"" + O + "\\\\\\\",\\\\\\\"fieldApiName\\\\\\\":\\\\\\\"" + (p.recordDescriptor.indexOf(SEG[0]) === 0 ? F : "Other__c") + "\\\\\\\"}\\\"}" }));
+      if (a === "getReconciliationRules") return Promise.resolve(S({ rules: [{ sourceFieldDevName: F }] }));
+      if (a === "getMatchRules") return Promise.resolve(S({ rules: [] }));
+      if (a === "getCalculatedInsightRecordDetails") return Promise.resolve(S({ sql: p.recordId === CI[0] ? "SELECT\\nIndividual." + F + " AS x FROM " + O : "SELECT Other__c FROM T" }));
+      if (a === "loadMarketSegmentActivationsHistory") return Promise.resolve(S({ items: p.MarketSegmentActivationsHistoryUiRequest.marketSegmentId === SEG[0] ? [{ id: ACT[0], name: "Act One" }] : [] }));
+      if (a === "load") return Promise.resolve(S({ attrs: [{ attributeName: F, queryPath: O + "." + F }] }));
+      if (a === "getDSE") return Promise.resolve(S({ m: p.recordId === DS[0] ? [{ source: { entityName: "DLO_x__dll", fieldName: "acct_ml" }, target: { entityName: O, fieldName: F } }, { source: { entityName: "DLO_x__dll", fieldName: "a" }, target: { entityName: O, fieldName: "Other__c" } }] : [] }));
+      return Promise.resolve({ state: "ERROR", error: [{ message: "unexpected " + a }] }); },
+    callMany() { return Promise.reject(new Error("batch not expected")); } };
+  return env;
+}
+(async () => {
+  console.log("\n1. full scan finds each component type, by name, and ignores non-users");
+  let env = mk(), res = await core(env).scan({ field: F, object: O, dataSpace: "default" });
+  const by = {}; res.results.forEach(r => (by[r.type] = by[r.type] || []).push(r));
+  ok("segment: only the using one", by.segment && by.segment.length === 1 && by.segment[0].id === SEG[0], JSON.stringify(by.segment));
+  ok("segment name harvested from list", by.segment && /MarketSegment #0/.test(by.segment[0].name));
+  ok("IR found via reconciliation rule", by.ir && by.ir.length === 1 && /reconciliation/.test(by.ir[0].details.join()));
+  ok("CI: SQL with escaped \\n before the field still matches; the other CI does not", by.ci && by.ci.length === 1 && by.ci[0].id === CI[0], JSON.stringify(by.ci));
+  ok("activation discovered via its segment history, then matched", by.activation && by.activation.length === 1 && by.activation[0].id === ACT[0]);
+  ok("mapping shows source → target; unrelated mapping excluded", by.mapping && by.mapping.length === 1 && /DLO_x__dll\.acct_ml\s+→\s+Target UnifiedIndividual__dlm\.Account_Notes__c/.test(by.mapping[0].details[0]) && by.mapping[0].details.length === 1);
+  ok("coverage stats say how many were read", res.stats.segment.read === 2 && res.stats.ci.read === 2 && res.stats.mapping.read === 2);
+  ok("'All' list view preferred over recent", env.calls.indexOf("getListInfosByObjectName") >= 0 && res.warnings.every(w => !/RECENTLY/.test(w)));
+
+  console.log("\n2. field boundary: a longer field name must NOT match");
+  res = await core(mk()).scan({ field: "Notes__c", dataSpace: "default" });
+  ok("Notes__c does not match Account_Notes__c anywhere", res.results.length === 0, JSON.stringify(res.results.map(r => r.type)));
+
+  console.log("\n3. cache: second scan of a different field makes no read calls");
+  env = mk(); const c = core(env); await c.scan({ field: F, dataSpace: "default" }); const n1 = env.calls.filter(x => x !== "getItems" && x !== "getListInfosByObjectName" && x !== "loadMarketSegmentActivationsHistory").length; env.calls.length = 0;
+  res = await c.scan({ field: "Other__c", dataSpace: "default" });
+  const reads = env.calls.filter(x => ["getRecord", "getReconciliationRules", "getMatchRules", "getCalculatedInsightRecordDetails", "load", "getDSE"].indexOf(x) >= 0).length;
+  ok("zero component reads on rescan (n1=" + n1 + ")", reads === 0 && n1 > 0, "reads=" + reads);
+  ok("and still finds Other__c (segment 2, CI 2, mapping)", res.results.filter(r => r.type === "segment").length === 1 && res.results.some(r => r.type === "ci") && res.results.some(r => r.type === "mapping"));
+
+  console.log("\n4. failures are never reported as clean");
+  res = await core(mk((d) => /getCalculatedInsightRecordDetails/.test(d) ? { state: "ERROR", error: [{ message: "bad params" }] } : null)).scan({ field: F, dataSpace: "default", types: ["ci"] });
+  ok("CI read failure → warning says UNKNOWN, no result claimed", res.results.length === 0 && res.warnings.some(w => /UNKNOWN/.test(w) && /bad params/.test(w)), JSON.stringify(res.warnings));
+  res = await core(mk((d, p) => /getItems/.test(d) ? { state: "ERROR", error: [{ message: "no list" }] } : null)).scan({ field: F, types: ["ir"] });
+  ok("listing failure → UNKNOWN warning", res.warnings.some(w => /could not list/.test(w) && /UNKNOWN/.test(w)));
+  res = await core(mk((d) => /getRecord/.test(d) ? { state: "SUCCESS", returnValue: { nothing: 1 } } : null)).scan({ field: F, types: ["segment"] });
+  ok("segment response lacking criteria is a failure, not 'clean'", res.stats.segment.failed > 0 && res.warnings.some(w => /UNKNOWN/.test(w)));
+
+  console.log("\n5. cancel + recent-only warning");
+  let k = 0; res = await core(mk()).scan({ field: F, dataSpace: "default", isCancelled: () => ++k > 6 });
+  ok("cancel returns a partial result flagged cancelled", res.cancelled === true);
+  res = await core(mk((d) => /getListInfos/.test(d) ? { state: "ERROR", error: [{ message: "x" }] } : null)).scan({ field: F, types: ["ir"] });
+  ok("no 'All' list → says only RECENT items were listed", res.warnings.some(w => /RECENTLY VIEWED/.test(w)));
+  console.log("\n" + pass + " passed, " + fail + " failed"); process.exit(fail ? 1 : 0);
+})();
