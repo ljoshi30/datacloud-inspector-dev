@@ -26016,6 +26016,7 @@ processJSON();
     var D = {
       items: "serviceComponent://ui.force.components.controllers.lists.listViewDataManager.ListViewDataManagerController/ACTION$getItems",
       listInfos: "aura://ListUiController/ACTION$getListInfosByObjectName",
+      rlbn: "aura://ListUiController/ACTION$postListRecordsByName",
       rwf: "aura://RecordUiController/ACTION$getRecordWithFields",
       gvp: "serviceComponent://ui.force.components.controllers.recordGlobalValueProvider.RecordGvpController/ACTION$getRecord",
       irRecon: "serviceComponent://ui.cdp.components.controllers.identityResolution.IdentityResolutionController/ACTION$getReconciliationRules",
@@ -26118,6 +26119,23 @@ processJSON();
           return page(filter, offset + n);
         });
       }
+      function keyOf(rv, key, type) { var v; (function walk(o, d) { if (v !== undefined || !o || typeof o !== "object" || d > 6) return; if (!Array.isArray(o) && typeof o[key] === type) { v = o[key]; return; } for (var k in o) walk(o[k], d + 1); })(rv, 0); return v; }
+      function pageR(filter, token, fields, n) {   // Salesforce's own list API (the one its list pages use): follows nextPageToken until the list ends
+        var q = { fields: fields, pageSize: PAGE }; if (token) q.pageToken = token;
+        return env.call(D.rlbn, { objectApiName: t.entity, listViewApiName: filter, listRecordsQuery: q }).then(function (r) {
+          if (r.state !== "SUCCESS") throw new Error(errMsg(r));
+          var h = harvest(r.returnValue, t.prefix), fresh = 0;
+          Object.keys(h).forEach(function (id) { if (!(id in all)) { all[id] = h[id]; fresh++; } else if (!all[id] && h[id]) all[id] = h[id]; });
+          var next = keyOf(r.returnValue, "nextPageToken", "string");
+          if (n === 0 && notes) { var tot = keyOf(r.returnValue, "count", "number"); if (tot != null) notes.push(t.label + " — list view \"" + filter + "\" reports " + tot + " in total"); }
+          if (!next || !fresh || n >= 80) return;
+          return pageR(filter, next, fields, n + 1);
+        });
+      }
+      function listVia(f) {   // standard list API first (honours the list view); the older getItems call only if that fails
+        var base = [t.entity + ".Id"], withName = base.concat([t.entity + ".Name"]);
+        return pageR(f, null, withName, 0).catch(function () { all = {}; return pageR(f, null, base, 0); }).catch(function () { all = {}; return page(f, 0); });
+      }
       function viewsOf(rv) {   // every list view the page knows for this object: {apiName,label}
         var out = [];
         (function walk(o, d) {
@@ -26129,6 +26147,7 @@ processJSON();
         return out;
       }
       return env.call(D.listInfos, { objectApiName: t.entity, pageSize: 100, q: "" }).then(function (r) { return r.state === "SUCCESS" ? viewsOf(r.returnValue) : []; }, function () { return []; }).then(function (views) {
+        if (notes) notes.push(t.label + " — list views Salesforce offers: " + (views.map(function (v) { return v.apiName; }).join(", ") || "none returned"));
         var seenF = {}, filters = [];
         function add(f) { if (f && !seenF[f]) { seenF[f] = 1; filters.push(f); } }
         views.forEach(function (v) { if (!/recent/i.test(v.apiName + v.label)) add(v.apiName); });   // every named view (All…, mine, etc.) — union covers everything
@@ -26138,7 +26157,7 @@ processJSON();
         function tryNext() {
           if (idx >= filters.length) return Promise.resolve();
           var f = filters[idx++]; all = {};
-          return page(f, 0).then(function () {
+          return listVia(f).then(function () {
             var n = Object.keys(all).length;
             if (n && f !== "__Recent") fullFrom.push(f + ":" + n);
             if (notes) notes.push(t.label + " — list view \"" + f + "\": " + n + " found");

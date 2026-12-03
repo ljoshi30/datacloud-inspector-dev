@@ -81,5 +81,11 @@ function mk(over) {
   res = await core(mk((d, p) => /getItems/.test(d) && /AllItems/.test(p.filterName) ? { state: "SUCCESS", returnValue: { rows: MANY.slice(p.offset, p.offset + 20).map(id => ({ Id: id, Name: "n" + id })) } } : null)).scan({ field: F, types: ["ir"] });
   ok("all 45 listed despite 20-per-page", res.stats.ir.listed >= 45);
   ok("per-view counts are reported", (res.notes || []).some(n => /AllItems.*45/.test(n)));
+  console.log("\n8. standard list API pages by nextPageToken to the end (filter honoured)");
+  const BIG = Array.from({ length: 120 }, (_, i) => "1sg" + String(i).padStart(12, "B"));
+  res = await core(mk((d, p) => { if (!/postListRecordsByName/.test(d)) return /getItems/.test(d) ? { state: "SUCCESS", returnValue: { rows: BIG.slice(0, 17).map(id => ({ Id: id })) } } : null;
+    const off = +(p.listRecordsQuery.pageToken || 0), pg = 50, rows = BIG.slice(off, off + pg);
+    return { state: "SUCCESS", returnValue: { count: 120, records: rows.map(id => ({ id, fields: { Name: { value: "seg " + id } } })), nextPageToken: off + pg < 120 ? String(off + pg) : null } }; })).scan({ field: F, types: ["segment"] });
+  ok("all 120 segments listed, not just 17", res.stats.segment.listed === 120);
   console.log("\n" + pass + " passed, " + fail + " failed"); process.exit(fail ? 1 : 0);
 })();
