@@ -1,0 +1,99 @@
+// NOTE: whole run must stay under ~6s (headless Chrome in this harness stops responding after ~7s - a test-environment limit, not a code bug).
+// REAL-BROWSER test of "Where is this used?": loads the REAL extension source in headless Chrome against a FAKE Salesforce /aura
+// endpoint (60 segments, paged list API, IR/CI/mappings/activations) and drives the actual panel: scan -> results, then the window
+// behaviour (no backdrop, drag, resize, scroll, closes on inspector off). Fake backend = our best-known response shapes, NOT live Salesforce.
+const fs = require("fs"), http = require("http"), cp = require("child_process"), path = require("path");
+const CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+if (!fs.existsSync(CHROME)) { console.log("SKIP: no Chrome"); process.exit(0); }
+const src = fs.readFileSync(path.join(__dirname, "..", "console-decorate.extension.js"), "utf8");
+let pass = 0, fail = 0; const ok = (n, c, x) => { c ? pass++ : fail++; console.log((c ? "  ✓ " : "  ✗ ") + n + (c || !x ? "" : "  -> " + String(x).slice(0, 300))); };
+const F = "Fld__c";
+const pad = (p, i) => p + String(i).padStart(12, "A").slice(-12);
+const SEG = Array.from({ length: 60 }, (_, i) => pad("1sg", i)), IR = Array.from({ length: 8 }, (_, i) => pad("1ir", i)),
+  CI = Array.from({ length: 35 }, (_, i) => pad("0kX", i)), DS = Array.from({ length: 38 }, (_, i) => pad("1ds", i)), ACT = [pad("85R", 1), pad("85R", 2), pad("85R", 3)];
+const SEG_USE = [SEG[3], SEG[55]], IR_USE = [IR[1]], CI_USE = [CI[7]], DS_USE = [DS[5], DS[30]], DS_BAD = [DS[10], DS[11]], ACT_USE = [ACT[1]];
+const NAME = (id) => "Name of " + id.slice(0, 3) + id.slice(-2);
+const LISTS = { MarketSegment: SEG, IdentityResolution: IR, MktCalculatedInsight: CI, DataStream: DS, MarketSegmentActivation: ACT };
+function act(a) {
+  const d = a.descriptor.split("ACTION$")[1], p = a.params || {}, S = (rv) => ({ state: "SUCCESS", returnValue: rv });
+  if (d === "getListInfosByObjectName") return S({ lists: p.objectApiName === "MarketSegment" ? [{ apiName: "All_MarketSegments", label: "All Segments" }, { apiName: "__Recent", label: "Recently Viewed" }] : [{ apiName: "__Recent", label: "Recently Viewed" }] });
+  if (d === "postListRecordsByName") {
+    const ids = LISTS[p.objectApiName] || []; const v = p.listViewApiName;
+    if (v === "__Recent") return S({ count: 5, records: ids.slice(0, 5).map(id => ({ id, fields: { Name: { value: NAME(id) } } })), nextPageToken: null });   // recent = only 5: scan must NOT stop there
+    if (!/^(All_MarketSegments|All)$/.test(v)) return { state: "ERROR", error: [{ message: "no such list view" }] };
+    const off = +(p.listRecordsQuery.pageToken || 0), n = 25;   // server pages 25 at a time even though we ask for 50
+    return S({ count: ids.length, records: ids.slice(off, off + n).map(id => ({ id, fields: { Name: { value: NAME(id) } } })), nextPageToken: off + n < ids.length ? String(off + n) : null });
+  }
+  if (d === "getItems") return { state: "ERROR", error: [{ message: "not used" }] };
+  if (d === "getRecordWithFields") {
+    if (p.fields.some(f => /\.Name$/.test(f))) return S({ fields: { Name: { value: NAME(p.recordId) } } });
+    const uses = SEG_USE.includes(p.recordId);
+    return S({ fields: { IncludeCriteria: { value: JSON.stringify({ filter: { objectApiName: "Obj__dlm", fieldApiName: uses ? F : "Other__c", operator: "equals" } }) }, ExcludeCriteria: { value: null } } });
+  }
+  if (d === "getReconciliationRules") return S({ rules: [{ sourceFieldDevName: IR_USE.includes(p.identityResolutionId) ? F : "Other__c" }] });
+  if (d === "getMatchRules") return S({ rules: [] });
+  if (d === "getCalculatedInsightRecordDetails") return S({ sql: CI_USE.includes(p.recordId) ? "SELECT Individual." + F + " FROM Obj__dlm" : "SELECT Other__c FROM Obj__dlm" });
+  if (d === "loadMarketSegmentActivationsHistory") return S({ items: p.MarketSegmentActivationsHistoryUiRequest.marketSegmentId === SEG[3] ? [{ id: ACT[1], name: "Activation One" }] : [] });
+  if (d === "load") return S({ attrs: [{ attributeName: ACT_USE.includes(p.marketSegmentActivationId) ? F : "Other__c" }] });
+  if (d === "getDSE") { if (DS_BAD.includes(p.recordId)) return { state: "ERROR", error: [{ message: "Something went wrong loading tagging experience" }] };
+    return S({ mappings: [{ source: { entityName: "Src__dll", fieldName: "src" }, target: { entityName: "Obj__dlm", fieldName: DS_USE.includes(p.recordId) ? F : "Other__c" } }] }); }
+  return { state: "ERROR", error: [{ message: "unknown " + d }] };
+}
+(async () => {
+  const page = `<!doctype html><body style="margin:0"><button id=bg style="position:fixed;left:5px;bottom:5px">page button</button><script src="/ext.js"></script>`;
+  const srv = http.createServer((q, s) => {
+    if (q.url.startsWith("/ext.js")) { s.setHeader("content-type", "text/javascript; charset=utf-8"); return s.end(src); }
+    if (q.method === "POST") { let b = ""; q.on("data", c => b += c); q.on("end", () => { try {
+      const m = new URLSearchParams(b).get("message"), actions = JSON.parse(m).actions || [];
+      s.setHeader("content-type", "application/json"); s.end(JSON.stringify({ actions: actions.map(a => Object.assign({ id: a.id }, act(a))) })); } catch (e) { s.end("{}"); } }); return; }
+    s.setHeader("content-type", "text/html; charset=utf-8"); s.end(page);
+  });
+  await new Promise(r => srv.listen(0, r));
+  const dbg = 9900 + Math.floor(Math.random() * 40), prof = fs.mkdtempSync("/tmp/chr-wu-");
+  const ch = cp.spawn(CHROME, ["--headless=new", "--disable-gpu", "--no-sandbox", "--window-size=1200,900", "--remote-debugging-port=" + dbg, "--user-data-dir=" + prof, "about:blank"], { stdio: "ignore" });
+  let tgt = null; for (let i = 0; i < 40 && !tgt; i++) { await new Promise(r => setTimeout(r, 250)); try { tgt = (await (await fetch("http://127.0.0.1:" + dbg + "/json/list")).json()).find(t => t.type === "page"); } catch (e) {} }
+  const ws = new WebSocket(tgt.webSocketDebuggerUrl); await new Promise(r => ws.onopen = r);
+  let id = 0; const pend = {}; ws.onmessage = m => { const d = JSON.parse(m.data); if (d.id && pend[d.id]) { pend[d.id](d); delete pend[d.id]; } };
+  const send = (method, params) => new Promise(r => { const i = ++id; pend[i] = r; ws.send(JSON.stringify({ id: i, method, params })); });
+  const ev = async e => { const x = (await send("Runtime.evaluate", { expression: e, returnByValue: true, awaitPromise: true })).result; if (x.exceptionDetails) return "EXC:" + JSON.stringify(x.exceptionDetails.exception && x.exceptionDetails.exception.description || x.exceptionDetails.text); return x.result.value; };
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  await send("Page.enable"); await send("Page.navigate", { url: "http://127.0.0.1:" + srv.address().port + "/" }); for (let i = 0; i < 30; i++) { await sleep(150); if (await ev("typeof window.__dcWhereUsed") === "object") break; }
+  try {
+    const tw = await ev("typeof window.__dcWhereUsed"); ok("dev build exposes the where-used feature", tw === "object", tw + " / " + await ev("location.href+' '+document.readyState+' '+typeof window.__DC_DECOR__"));
+    ok("floating ? button is present", await ev("!!document.getElementById('dc-wu-fab')"));
+    // the page makes one ordinary aura call (as Salesforce does) -> hook copies the session
+    await ev("fetch('/aura?r=1',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'message='+encodeURIComponent(JSON.stringify({actions:[]}))+'&aura.context='+encodeURIComponent('{\"mode\":\"PROD\"}')+'&aura.pageURI=%2Flightning&aura.token=tok123'})");
+    await sleep(150);
+    await ev("window.__dcWhereUsed.open('" + F + "','Obj__dlm')"); await sleep(150);
+    ok("panel opens", await ev("!!document.getElementById('dc-wu-panel')"));
+    await ev("[...document.querySelectorAll('#dc-wu-panel button')].find(b=>b.textContent==='Scan').click()");
+    let txt = ""; for (let i = 0; i < 40; i++) { await sleep(150); txt = await ev("document.getElementById('dc-wu-panel').innerText"); if (/Done\./.test(txt)) break; }
+    ok("scan finishes", /Done\./.test(txt), txt.slice(0, 400));
+    ok("ALL 60 segments listed (not capped at the 25-per-page / 5 recent)", /Segments: read 60 of 60/.test(txt), txt.match(/Coverage[^\n]*/));
+    ok("IR 8 / CI 35 / mappings 38 / activations 3 all read", /Identity Resolution: read 8 of 8/.test(txt) && /Calculated Insights: read 35 of 35/.test(txt) && /Activations: read 3 of 3/.test(txt) && /Data Stream mappings: read 36 of 38/.test(txt), txt.match(/Coverage[^\n]*/));
+    ok("segment hits found incl. one beyond page 1 (index 55)", txt.includes(NAME(SEG[3])) && txt.includes(NAME(SEG[55])) && !txt.includes(NAME(SEG[4])));
+    ok("IR hit by name", txt.includes(NAME(IR[1])) && !txt.includes(NAME(IR[2])));
+    ok("CI hit by name", txt.includes(NAME(CI[7])) && !txt.includes(NAME(CI[8])));
+    ok("mapping hits show source -> target", /Source Src__dll\.src → Target Obj__dlm\.Fld__c/.test(txt) && txt.includes(NAME(DS[5])) && txt.includes(NAME(DS[30])), txt.slice(txt.indexOf("Data Stream mappings (")));
+    ok("activation hit found through the list", /Activations \(1\)/.test(txt));
+    ok("2 unreadable mappings are flagged NOT covered, with the reason", /2 of 38 could not be read/.test(txt) && /tagging experience/.test(txt));
+    ok("headline is the amber 'NOT all checked' style (hits found + warning), never clean", /8 places use Fld__c.*NOT checked/.test(txt) || /\d+ places use Fld__c \(some parts were NOT checked/.test(txt), txt.slice(txt.indexOf("Done."), txt.indexOf("Done.") + 160));
+    ok("no 'only recently viewed' warning when a full list was read", !/only recently viewed/i.test(txt));
+    // ---- window behaviour
+    const r0 = JSON.parse(await ev("JSON.stringify(document.getElementById('dc-wu-panel').getBoundingClientRect())"));
+    ok("page behind is clickable (no backdrop)", await ev("(()=>{const b=document.getElementById('bg').getBoundingClientRect();const e=document.elementFromPoint(b.left+b.width/2,b.top+b.height/2);return e&&e.id})()")==="bg", await ev("JSON.stringify(document.getElementById('bg').getBoundingClientRect())+' '+innerHeight"));
+    ok("results area scrolls inside the panel", await ev("(()=>{const p=document.getElementById('dc-wu-panel');const o=[...p.querySelectorAll('div')].find(d=>getComputedStyle(d).overflowY==='auto');return o&&o.scrollHeight>o.clientHeight})()"));
+    await send("Input.dispatchMouseEvent", { type: "mousePressed", x: r0.left + 100, y: r0.top + 20, button: "left", clickCount: 1 });
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: r0.left + 160, y: r0.top + 80, button: "left" });
+    await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: r0.left + 160, y: r0.top + 80, button: "left", clickCount: 1 });
+    const r1 = JSON.parse(await ev("JSON.stringify(document.getElementById('dc-wu-panel').getBoundingClientRect())"));
+    ok("dragging the title bar moves the panel", Math.abs((r1.left - r0.left) - 60) < 3 && Math.abs((r1.top - r0.top) - 60) < 3, JSON.stringify([r0.left, r0.top, r1.left, r1.top]));
+    ok("panel is resizable", await ev("getComputedStyle(document.getElementById('dc-wu-panel')).resize")==="both");
+    // ---- inspector turned off
+    await ev("window.__DC_DECOR__.teardown()");
+    ok("turning the inspector off removes the panel and the ? button", await ev("!document.getElementById('dc-wu-panel') && !document.getElementById('dc-wu-fab')"));
+  } catch (e) { ok("no exception", false, e && e.stack); }
+  console.log("\n" + pass + " passed, " + fail + " failed");
+  try { ws.close(); ch.kill(); srv.close(); } catch (e) {}
+  process.exit(fail ? 1 : 0);
+})();
