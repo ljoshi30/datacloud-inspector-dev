@@ -15,6 +15,7 @@ function mk(over) {
     call(d, p) { calls.push(d.split("/ACTION$")[1]); const o = over && over(d, p); if (o) return Promise.resolve(o);
       const a = d.split("/ACTION$")[1], S = (rv) => ({ state: "SUCCESS", returnValue: rv });
       if (a === "getListInfosByObjectName") return Promise.resolve(S({ lists: [{ apiName: "__Recent", label: "Recently Viewed" }, { apiName: "AllItems", label: "All Items" }] }));
+      if (a === "getItems" && !/^(__Recent|AllItems)$/.test(p.filterName)) return Promise.resolve({ state: "ERROR", error: [{ message: "no such list view" }] });
       if (a === "getItems") { const e = p.entityName, ids = { MarketSegment: SEG, IdentityResolution: IR, MktCalculatedInsight: CI, DataStream: DS }[e] || [];
         return Promise.resolve(S({ result: p.offset ? [] : ids.map((id, i) => ({ record: { Id: id, Name: e + " #" + i } })) })); }
       if (a === "getRecord") return Promise.resolve(S({ record: "{\\\"IncludeCriteria\\\":\\\"{\\\\\\\"objectApiName\\\\\\\":\\\\\\\"" + O + "\\\\\\\",\\\\\\\"fieldApiName\\\\\\\":\\\\\\\"" + (p.recordDescriptor.indexOf(SEG[0]) === 0 ? F : "Other__c") + "\\\\\\\"}\\\"}" }));
@@ -71,6 +72,6 @@ function mk(over) {
   let k = 0; res = await core(mk()).scan({ field: F, dataSpace: "default", isCancelled: () => ++k > 6 });
   ok("cancel returns a partial result flagged cancelled", res.cancelled === true);
   res = await core(mk((d) => /getListInfos/.test(d) ? { state: "ERROR", error: [{ message: "x" }] } : null)).scan({ field: F, types: ["ir"] });
-  ok("no 'All' list → says only RECENT items were listed", res.warnings.some(w => /RECENTLY VIEWED/.test(w)));
+  ok("no 'All' list → says only RECENT items were listed", res.warnings.some(w => /only recently viewed/i.test(w)));
   console.log("\n" + pass + " passed, " + fail + " failed"); process.exit(fail ? 1 : 0);
 })();

@@ -25786,7 +25786,7 @@ processJSON();
     // worker writes the doc server-side. Used ONLY after we've LEARNED this org blocks the silent write
     // (so permissive orgs never see a tab). window.open must fire synchronously on the click gesture.
     var PING_ENABLED  = true;      // LIVE — silent Firestore write (no tab). Opt-out + per-feature/day throttle still apply.
-    var PING_VERSION  = "1.2.732"; // replaced per build by build.js (coarse, not identifying)
+    var PING_VERSION  = "1.2.733"; // replaced per build by build.js (coarse, not identifying)
     // Which build is this ping coming from? Public build keeps "public"; the @strip block below
     // overrides it to "dev" ONLY in the full/dev build (strip removes the override for public).
     var PING_BUILD    = "public";
@@ -26016,6 +26016,7 @@ processJSON();
     var D = {
       items: "serviceComponent://ui.force.components.controllers.lists.listViewDataManager.ListViewDataManagerController/ACTION$getItems",
       listInfos: "aura://ListUiController/ACTION$getListInfosByObjectName",
+      rwf: "aura://RecordUiController/ACTION$getRecordWithFields",
       gvp: "serviceComponent://ui.force.components.controllers.recordGlobalValueProvider.RecordGvpController/ACTION$getRecord",
       irRecon: "serviceComponent://ui.cdp.components.controllers.identityResolution.IdentityResolutionController/ACTION$getReconciliationRules",
       irMatch: "serviceComponent://ui.cdp.components.controllers.identityResolution.IdentityResolutionController/ACTION$getMatchRules",
@@ -26117,19 +26118,37 @@ processJSON();
           return page(filter, offset + PAGE);
         });
       }
-      return env.call(D.listInfos, { objectApiName: t.entity, pageSize: 100, q: "" }).then(function (r) { return r.state === "SUCCESS" ? pickAllList(r.returnValue) : ""; }, function () { return ""; }).then(function (allName) {
-        var filters = []; if (allName) filters.push(allName); filters.push("__Recent");
-        var idx = 0;
+      function viewsOf(rv) {   // every list view the page knows for this object: {apiName,label}
+        var out = [];
+        (function walk(o, d) {
+          if (!o || typeof o !== "object" || d > 12) return;
+          if (Array.isArray(o)) { o.forEach(function (x) { walk(x, d + 1); }); return; }
+          if (typeof o.apiName === "string" && typeof o.label === "string" && !/^1[a-z0-9]{2}[A-Za-z0-9]{12,15}$/.test(o.apiName)) out.push({ apiName: o.apiName, label: o.label });
+          for (var k in o) walk(o[k], d + 1);
+        })(rv, 0);
+        return out;
+      }
+      return env.call(D.listInfos, { objectApiName: t.entity, pageSize: 100, q: "" }).then(function (r) { return r.state === "SUCCESS" ? viewsOf(r.returnValue) : []; }, function () { return []; }).then(function (views) {
+        var seenF = {}, filters = [];
+        function add(f) { if (f && !seenF[f]) { seenF[f] = 1; filters.push(f); } }
+        views.forEach(function (v) { if (!/recent/i.test(v.apiName + v.label)) add(v.apiName); });   // every named view (All…, mine, etc.) — union covers everything
+        ["All", "__All"].forEach(add);
+        add("__Recent");
+        var merged = {}, fullFrom = [], idx = 0, lastErr = null;
         function tryNext() {
-          if (idx >= filters.length) return Promise.resolve(all);
+          if (idx >= filters.length) return Promise.resolve();
           var f = filters[idx++]; all = {};
           return page(f, 0).then(function () {
-            if (!Object.keys(all).length) return tryNext();
-            if (f === "__Recent") warnings.push(t.label + ": no complete list view was found, so only RECENTLY VIEWED items were listed — open the missing ones in Salesforce once and rescan.");
-            return all;
-          }, function (e) { if (idx >= filters.length) throw e; return tryNext(); });
+            var n = Object.keys(all).length;
+            if (n && f !== "__Recent") fullFrom.push(f + ":" + n);
+            Object.keys(all).forEach(function (id) { if (!(id in merged) || (!merged[id] && all[id])) merged[id] = all[id]; });
+          }, function (e) { lastErr = e; }).then(tryNext);
         }
-        return tryNext();
+        return tryNext().then(function () {
+          if (!Object.keys(merged).length) { if (lastErr) throw lastErr; return merged; }
+          if (!fullFrom.length) warnings.push(t.label + ": no list view other than RECENT could be read (views seen: " + (views.map(function (v) { return v.apiName; }).join(", ") || "none") + ") — only recently viewed items were listed, so this type is NOT fully covered.");
+          return merged;
+        });
       });
     }
     function readEntry(t, id, ctx) {   // → Promise<entry>; entry = { at, parts:[{tag,tokens}] } or { at, maps:[...] }
@@ -26144,9 +26163,10 @@ processJSON();
           id + ".undefined.null.null.null.Name,IncludeCriteria,ExcludeCriteria.VIEW.true.null.Name",
           id + ".undefined.null.null.null.IncludeCriteria,ExcludeCriteria,MarketSegmentType,SegmentStatus.VIEW.true.null.SegmentOn;2DeveloperName,Name"
         ];
-        var vi = 0;
+        var vi = -1;
         p = (function tryV() {
-          return env.call(D.gvp, { recordDescriptor: variants[vi] }).then(function (r) {
+          var call = vi < 0 ? env.call(D.rwf, { recordId: id, fields: ["MarketSegment.IncludeCriteria", "MarketSegment.ExcludeCriteria"] }) : env.call(D.gvp, { recordDescriptor: variants[vi] });
+          return call.then(function (r) {
             var ok = r.state === "SUCCESS" && /includecriteria/i.test(JSON.stringify(r.returnValue) || "");
             if (!ok) { if (++vi < variants.length) return tryV(); throw new Error(r.state === "SUCCESS" ? "criteria not in response (" + Object.keys(r.returnValue && typeof r.returnValue === "object" ? r.returnValue : {}).slice(0, 8).join(",") + "; " + (JSON.stringify(r.returnValue) || "").length + " bytes)" : errMsg(r)); }
             return { parts: [{ tag: "segment criteria", tokens: tokensOf(r.returnValue) }] };
