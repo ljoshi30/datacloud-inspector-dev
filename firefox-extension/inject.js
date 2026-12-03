@@ -25786,7 +25786,7 @@ processJSON();
     // worker writes the doc server-side. Used ONLY after we've LEARNED this org blocks the silent write
     // (so permissive orgs never see a tab). window.open must fire synchronously on the click gesture.
     var PING_ENABLED  = true;      // LIVE — silent Firestore write (no tab). Opt-out + per-feature/day throttle still apply.
-    var PING_VERSION  = "1.2.731"; // replaced per build by build.js (coarse, not identifying)
+    var PING_VERSION  = "1.2.732"; // replaced per build by build.js (coarse, not identifying)
     // Which build is this ping coming from? Public build keeps "public"; the @strip block below
     // overrides it to "dev" ONLY in the full/dev build (strip removes the override for public).
     var PING_BUILD    = "public";
@@ -26054,6 +26054,11 @@ processJSON();
         if (id) {
           var f = o.fields || {};
           var nm = val(o.Name) || val(o.name) || val(o.MasterLabel) || val(f.Name) || val(f.MasterLabel) || val(o.label);
+          if (!nm) [o, f, (o.record && o.record.fields) || {}].forEach(function (src) {   // list-view rows: any scalar field called *Name / *Label
+            if (nm || !src || typeof src !== "object") return;
+            ["Name", "MasterLabel", "DeveloperName", "ApiName", "DisplayName", "Label", "name", "label", "displayName", "apiName"].forEach(function (k) { if (!nm && src[k] != null) { var v = val(src[k]); if (v && !idRe.test(v)) nm = v; } });
+            Object.keys(src).forEach(function (k) { if (!nm && /(name|label)$/i.test(k) && !/(user|owner|created|modified|space)/i.test(k)) { var v = val(src[k]); if (v && !idRe.test(v) && v.length < 120) nm = v; } });
+          });
           if (!(id in out) || (!out[id] && nm)) out[id] = nm;
         }
         for (var k in o) walk(o[k], d + 1);
@@ -26132,7 +26137,10 @@ processJSON();
       if (c && env.now() - c.at < TTL) { ctx.cached++; return Promise.resolve(c); }
       var p;
       if (t.key === "segment") {
+        var OBS_B = "SegmentOn;2DeveloperName,LastModifiedDate,SegmentStatus,DataSpaceId,DataSpace;2Name,PublishScheduleEndDate,CurrencyIsoCode,Name,SystemModstamp";
         var variants = [
+          id + ".undefined.null.null.null.LastSegmentMemberCount,LastSegmentTotalCount,LastSegmentMemberCountError,LastSegmentExcludedCount,LastSegmentExcludedCountError,LastSegmentRemainderCount,SegmentStatus,MarketSegmentType,LastPublishedEndDateTime,PublishScheduleInfo,IncludeCriteria,ExcludeCriteria.VIEW.true.null." + OBS_B,
+          id + ".undefined.null.null.null.Name,SegmentStatus,MarketSegmentType,IncludeCriteria,ExcludeCriteria.VIEW.true.null." + OBS_B,
           id + ".undefined.null.null.null.Name,IncludeCriteria,ExcludeCriteria.VIEW.true.null.Name",
           id + ".undefined.null.null.null.IncludeCriteria,ExcludeCriteria,MarketSegmentType,SegmentStatus.VIEW.true.null.SegmentOn;2DeveloperName,Name"
         ];
@@ -26140,7 +26148,7 @@ processJSON();
         p = (function tryV() {
           return env.call(D.gvp, { recordDescriptor: variants[vi] }).then(function (r) {
             var ok = r.state === "SUCCESS" && /includecriteria/i.test(JSON.stringify(r.returnValue) || "");
-            if (!ok) { if (++vi < variants.length) return tryV(); throw new Error(r.state === "SUCCESS" ? "criteria not in response" : errMsg(r)); }
+            if (!ok) { if (++vi < variants.length) return tryV(); throw new Error(r.state === "SUCCESS" ? "criteria not in response (" + Object.keys(r.returnValue && typeof r.returnValue === "object" ? r.returnValue : {}).slice(0, 8).join(",") + "; " + (JSON.stringify(r.returnValue) || "").length + " bytes)" : errMsg(r)); }
             return { parts: [{ tag: "segment criteria", tokens: tokensOf(r.returnValue) }] };
           });
         })();
@@ -26232,7 +26240,7 @@ processJSON();
               if (hits.length) results.push({ type: k, typeLabel: t.label, id: id, name: idMap[id] || id, details: hits, url: "/lightning/r/" + t.entity + "/" + id + "/view" });
             }, function (e) {
               st.failed++; if (st.errors.length < 5) st.errors.push(id + ": " + (e && e.message || e));
-              if (st.failed >= 3 && st.read === 0) { aborted = true; st.aborted = true; warnings.push(t.label + ": stopped — the first " + st.failed + " reads all failed (" + (e && e.message || e) + "). Result for this type is UNKNOWN, not clean."); }
+              if (st.failed >= 3 && st.read === 0 && !st.aborted) { aborted = true; st.aborted = true; warnings.push(t.label + ": stopped — the first " + st.failed + " reads all failed (" + (e && e.message || e) + "). Result for this type is UNKNOWN, not clean."); }
             }).then(function () { prog({ type: k, phase: "reading", done: ++d, total: ids.length }); });
           }, function () { return stop() || aborted; }).then(function () { st.cached = ctx.cached; });
         }, function (e) { warnings.push(t.label + ": could not list components (" + (e && e.message || e) + "). Result for this type is UNKNOWN, not clean."); st.failed = -1; });
@@ -26349,7 +26357,7 @@ processJSON();
             if (r.typeLabel !== lastT) { lastT = r.typeLabel; out.appendChild(el("div", "margin:10px 0 4px;color:#7dd3fc;font-weight:700;", r.typeLabel + " (" + counts[r.type] + ")")); }
             var row = el("div", "padding:6px 8px;background:#111c33;border-radius:6px;margin-bottom:4px;");
             var a = el("a", "color:#e2e8f0;font-weight:600;text-decoration:underline;", r.name); a.href = r.url; a.target = "_blank"; a.rel = "noopener";
-            row.appendChild(a); row.appendChild(el("span", "color:#64748b;margin-left:8px;font-size:11px;", r.id));
+            row.appendChild(a); if (r.name !== r.id) row.appendChild(el("span", "color:#64748b;margin-left:8px;font-size:11px;", r.id));
             r.details.forEach(function (d) { row.appendChild(el("div", "color:#cbd5e1;font-size:12px;", d)); });
             out.appendChild(row);
           });
