@@ -73,5 +73,8 @@ function mk(over) {
   ok("cancel returns a partial result flagged cancelled", res.cancelled === true);
   res = await core(mk((d) => /getListInfos/.test(d) ? { state: "ERROR", error: [{ message: "x" }] } : null)).scan({ field: F, types: ["ir"] });
   ok("no 'All' list → says only RECENT items were listed", res.warnings.some(w => /only recently viewed/i.test(w)));
+  console.log("\n6. names resolved for hits when list rows have none");
+  res = await core(mk((d, p) => /getItems/.test(d) && !/AllItems|__Recent/.test(p.filterName || "") ? null : /getItems/.test(d) ? { state: "SUCCESS", returnValue: { rows: (p.offset ? [] : IR).map(id => ({ Id: id })) } } : /getRecordWithFields/.test(d) ? { state: "SUCCESS", returnValue: { fields: { Name: { value: "My IR Ruleset" } } } } : null)).scan({ field: F, types: ["ir"] });
+  ok("hit shows the real name, not the id", res.results.length > 0 && res.results.every(r => r.name === "My IR Ruleset"));
   console.log("\n" + pass + " passed, " + fail + " failed"); process.exit(fail ? 1 : 0);
 })();

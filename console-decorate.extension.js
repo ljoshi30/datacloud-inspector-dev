@@ -26238,18 +26238,22 @@ processJSON();
           idsP = ensureSegs().then(function (segs) {
             var acts = {}, ids = Object.keys(segs);
             prog({ type: k, phase: "finding activations", done: 0, total: ids.length });
-            var d = 0;
+            var d = 0, histOk = 0, histBad = 0, histErr = "";
             return pool(ids, function (sid) {
               return env.call(D.actHist, { MarketSegmentActivationsHistoryUiRequest: { marketSegmentId: sid, pageSize: 35, pageToken: null, page: 1 } }).then(function (r) {
+                if (r.state !== "SUCCESS") { histBad++; if (!histErr) histErr = errMsg(r); } else histOk++;
                 if (r.state === "SUCCESS") { var h = harvest(r.returnValue, "85R"); Object.keys(h).forEach(function (a) { if (!acts[a] || !acts[a] && h[a]) acts[a] = h[a]; }); }
               }).then(function () { prog({ type: k, phase: "finding activations", done: ++d, total: ids.length }); });
-            }, stop).then(function () { return acts; });
+            }, stop).then(function () {
+              if (!Object.keys(acts).length) warnings.push("Activations: asked " + ids.length + " segments for their activations — " + histOk + " answered with none, " + histBad + " failed" + (histErr ? " (" + histErr + ")" : "") + ". " + (histBad ? "Result UNKNOWN." : "So no activation exists on these segments."));
+              return acts;
+            });
           });
         } else if (k === "segment") idsP = ensureSegs();
         else idsP = listIds(t, warnings);
         return idsP.then(function (idMap) {
           var ids = Object.keys(idMap); st.listed = ids.length;
-          if (!ids.length) { warnings.push(t.label + ": none found to scan (empty list or the list could not be read)."); return; }
+          if (!ids.length) { if (k !== "activation") warnings.push(t.label + ": none found to scan (empty list or the list could not be read)."); return; }
           var ctx = { cached: 0, dataSpace: opts.dataSpace || "default" }, d = 0, aborted = false;
           return pool(ids, function (id) {
             if (aborted) return;
@@ -26265,14 +26269,26 @@ processJSON();
           }, function () { return stop() || aborted; }).then(function () { st.cached = ctx.cached; });
         }, function (e) { warnings.push(t.label + ": could not list components (" + (e && e.message || e) + "). Result for this type is UNKNOWN, not clean."); st.failed = -1; });
       }
+      function nameHits() {   // list rows gave no names → ask the standard record API for just the Name of each hit
+        var todo = results.filter(function (r) { return r.name === r.id; });
+        return pool(todo, function (r) {
+          return env.call(D.rwf, { recordId: r.id, fields: [TYPES[r.type].entity + ".Name"] }).then(function (x) {
+            if (x.state !== "SUCCESS") return;
+            var nm = ""; (function walk(o, dd) { if (nm || !o || typeof o !== "object" || dd > 8) return; if (o.Name != null) { var v = val(o.Name); if (v) { nm = v; return; } } for (var k in o) walk(o[k], dd + 1); })(x.returnValue, 0);
+            if (nm) r.name = nm;
+          });
+        }, function () { return false; });
+      }
       var chain = Promise.resolve();
       want.forEach(function (k) { chain = chain.then(function () { if (stop()) return; prog({ type: k, phase: "starting", done: 0, total: 0 }); return runType(k); }); });
       return chain.then(function () {
         want.forEach(function (k) { var st = stats[k]; if (!st || st.failed <= 0) return;
           if (st.read > 0) warnings.push(TYPES[k].label + ": " + st.failed + " of " + (st.read + st.failed) + " could not be read — they are NOT covered by this result (" + (st.errors[0] || "") + ").");
           else if (!st.aborted) warnings.push(TYPES[k].label + ": all " + st.failed + " reads failed (" + (st.errors[0] || "") + "). Result for this type is UNKNOWN, not clean."); });
+        return nameHits().catch(function () {}).then(function () {
         results.sort(function (a, b) { return ORDER.indexOf(a.type) - ORDER.indexOf(b.type) || String(a.name).localeCompare(String(b.name)); });
         return { field: field, object: obj, results: results, warnings: warnings, stats: stats, cancelled: !!stop() };
+        });
       });
     }
     function verdict(res) {   // never "clean" unless something was actually read and nothing was left unchecked
