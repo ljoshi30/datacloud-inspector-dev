@@ -1877,6 +1877,9 @@
     try { if (typeof closeTransformView === "function") closeTransformView(); } catch (e) {}
     // Close the Focus DMO panel if open (guarded — stripped from public build).
     try { if (typeof closeFocusPanel === "function") closeFocusPanel(); } catch (e) {}
+    /* @strip:start dev */
+    try { if (window.__dcWhereUsed && window.__dcWhereUsed.close) window.__dcWhereUsed.close(); } catch (e) {}
+    /* @strip:end */
     try { if (navPoll) { clearInterval(navPoll); navPoll = null; } } catch (e) {}
     try { var bar = document.getElementById("dc-bar"); if (bar) bar.remove(); } catch (e) {}
     // Nuclear cleanup: remove any remaining elements our tool created
@@ -26376,11 +26379,22 @@ processJSON();
       }
       function wuOpen(field, obj) {
         if (_wuPanel) { _wuPanel.style.display = "flex"; if (field) _wuPanel.__set(field, obj); return; }
-        var ov = el("div", "position:fixed;inset:0;z-index:2147483647;background:rgba(2,6,23,.55);display:flex;align-items:center;justify-content:center;font:13px/1.45 -apple-system,sans-serif;");
-        var box = el("div", "width:min(760px,94vw);max-height:86vh;background:#0f172a;color:#e2e8f0;border-radius:14px;box-shadow:0 24px 64px rgba(0,0,0,.6);display:flex;flex-direction:column;overflow:hidden;");
-        var head = el("div", "display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid #1e293b;");
+        // A floating window, NOT a modal: no backdrop (the Salesforce page behind stays fully usable), drag by the title bar,
+        // resize from the bottom-right corner, results scroll inside. It is removed when the inspector is turned off (see close below).
+        var ov = el("div", "position:fixed;top:70px;left:max(8px,calc(50vw - 380px));width:min(760px,96vw);height:min(72vh,900px);min-width:420px;min-height:280px;max-width:98vw;max-height:96vh;resize:both;overflow:hidden;z-index:2147483646;border-radius:14px;box-shadow:0 18px 48px rgba(0,0,0,.55);display:flex;font:13px/1.45 -apple-system,sans-serif;");
+        ov.id = "dc-wu-panel";
+        var box = el("div", "flex:1;min-width:0;min-height:0;background:#0f172a;color:#e2e8f0;display:flex;flex-direction:column;overflow:hidden;");
+        var head = el("div", "display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid #1e293b;cursor:move;user-select:none;flex-shrink:0;");
+        head.title = "Drag to move · drag the bottom-right corner to resize";
+        head.addEventListener("mousedown", function (ev) {
+          if (ev.target && ev.target.tagName === "BUTTON") return;
+          var r = ov.getBoundingClientRect(), dx = ev.clientX - r.left, dy = ev.clientY - r.top;
+          function mv(e) { ov.style.left = Math.max(0, Math.min(window.innerWidth - 80, e.clientX - dx)) + "px"; ov.style.top = Math.max(0, Math.min(window.innerHeight - 40, e.clientY - dy)) + "px"; }
+          function up() { document.removeEventListener("mousemove", mv, true); document.removeEventListener("mouseup", up, true); }
+          document.addEventListener("mousemove", mv, true); document.addEventListener("mouseup", up, true); ev.preventDefault();
+        });
         head.appendChild(el("div", "font-weight:700;font-size:15px;", "Where is this used?  (read-only)"));
-        var x = el("button", "border:none;background:none;color:#94a3b8;font-size:20px;cursor:pointer;", "×"); x.onclick = function () { _wuCancel = true; ov.style.display = "none"; };
+        var x = el("button", "border:none;background:none;color:#94a3b8;font-size:20px;cursor:pointer;", "×"); x.title = "Close"; x.onclick = function () { _wuCancel = true; ov.style.display = "none"; };
         head.appendChild(x); box.appendChild(head);
         var form = el("div", "padding:12px 16px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;");
         function inp(ph, v) { var i = el("input", "padding:6px 8px;border-radius:6px;border:1px solid #334155;background:#020617;color:#e2e8f0;min-width:0;"); i.placeholder = ph; i.value = v || ""; return i; }
@@ -26395,7 +26409,7 @@ processJSON();
         [go, cancel, copy, clr].forEach(function (b) { brow.appendChild(b); }); form.appendChild(brow); box.appendChild(form);
         var status = el("div", "padding:0 16px 6px;color:#fbbf24;", "Ready. Nothing is changed in Salesforce.");
         var bar = el("div", "margin:0 16px 8px;height:4px;background:#1e293b;border-radius:2px;overflow:hidden;"), fill = el("div", "height:100%;width:0;background:#22c55e;transition:width .2s;"); bar.appendChild(fill);
-        var out = el("div", "padding:0 16px 14px;overflow:auto;flex:1;");
+        var out = el("div", "padding:0 16px 14px;overflow:auto;flex:1 1 auto;min-height:0;");
         box.appendChild(status); box.appendChild(bar); box.appendChild(out); ov.appendChild(box); document.body.appendChild(ov);
         ov.__set = function (f, o) { fIn.value = f || ""; oIn.value = o || ""; };
         _wuPanel = ov;
@@ -26432,7 +26446,13 @@ processJSON();
         };
         if (field) _wuPanel.__set(field, obj);
       }
-      window.__dcWhereUsed = { open: wuOpen, core: wuCore, cache: _wuStore };
+      function wuClose() {   // inspector turned off → stop any scan and remove the panel + its button
+        _wuCancel = true;
+        try { var p = document.getElementById("dc-wu-panel"); if (p) p.remove(); } catch (e) {}
+        try { var f = document.getElementById("dc-wu-fab"); if (f) f.remove(); } catch (e) {}
+        _wuPanel = null;
+      }
+      window.__dcWhereUsed = { open: wuOpen, core: wuCore, cache: _wuStore, close: wuClose };
       function wuFab() {
         if (document.getElementById("dc-wu-fab") || !document.body) return;
         var b = el("button", "position:fixed;bottom:24px;left:76px;z-index:2147483645;width:44px;height:44px;border-radius:50%;border:none;cursor:pointer;background:linear-gradient(135deg,#f59e0b,#b45309);box-shadow:0 4px 18px rgba(180,83,9,.5);color:#fff;font:700 18px sans-serif;", "?");
