@@ -76,6 +76,10 @@ function act(a) {
     await ev("[...document.querySelectorAll('#dc-wu-panel button')].find(b=>b.textContent==='Scan').click()");
     let txt = ""; for (let i = 0; i < 40; i++) { await sleep(150); txt = await ev("document.getElementById('dc-wu-panel').innerText"); if (/Done\./.test(txt)) break; }
     ok("scan finishes", /Done\./.test(txt), txt.slice(0, 400));
+    const collapsedTxt = txt;
+    ok("scan details are collapsed by default (not dumped in the result)", !/list view "All_MarketSegments"/.test(collapsedTxt) && /What was scanned/.test(collapsedTxt));
+    ok("IR/activation hits (object not shown) are under a collapsed Possible group, not confirmed", /Possible — same field name, object not shown \(\d+\)/.test(collapsedTxt) && !collapsedTxt.includes(NAME(IR[1])));
+    await ev("document.querySelectorAll(\"#dc-wu-panel details\").forEach(d=>d.open=true)"); await sleep(100); txt = await ev("document.getElementById(\"dc-wu-panel\").innerText");
     ok("ALL 60 segments listed (not capped at the 25-per-page / 5 recent)", /Segments: read 60 of 60/.test(txt), txt.match(/Coverage[^\n]*/));
     ok("IR 8 / CI 35 / mappings 38 / activations 3 all read", /Identity Resolution: read 8 of 8/.test(txt) && /Calculated Insights: read 35 of 35/.test(txt) && /Activations: read 3 of 3/.test(txt) && /Data Stream mappings: read 36 of 38/.test(txt), txt.match(/Coverage[^\n]*/));
     ok("segment hits found incl. one beyond page 1 (index 55)", txt.includes(NAME(SEG[3])) && txt.includes(NAME(SEG[55])) && !txt.includes(NAME(SEG[4])));
@@ -84,7 +88,7 @@ function act(a) {
     ok("mapping hits show source -> target", /Source Src__dll\.src → Target Obj__dlm\.Fld__c/.test(txt) && txt.includes(NAME(DS[5])) && txt.includes(NAME(DS[30])), txt.slice(txt.indexOf("Data Stream mappings (")));
     ok("activation hit found through the list", /Activations \(1\)/.test(txt));
     ok("2 unreadable mappings are flagged NOT covered, with the reason", /2 of 38 could not be read/.test(txt) && /tagging experience/.test(txt));
-    ok("headline is the amber 'NOT all checked' style (hits found + warning), never clean", /8 places use Fld__c.*NOT checked/.test(txt) || /\d+ places use Fld__c \(some parts were NOT checked/.test(txt), txt.slice(txt.indexOf("Done."), txt.indexOf("Done.") + 160));
+    ok("headline is the amber 'NOT all checked' style (hits found + warning), never clean", /\d+ places use Fld__c.*NOT checked/.test(txt), txt.slice(txt.indexOf("Done."), txt.indexOf("Done.") + 160));
     ok("no 'only recently viewed' warning when a full list was read", !/only recently viewed/i.test(txt));
     // ---- window behaviour
     const r0 = JSON.parse(await ev("JSON.stringify(document.getElementById('dc-wu-panel').getBoundingClientRect())"));
