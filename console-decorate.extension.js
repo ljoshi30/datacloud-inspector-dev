@@ -26308,7 +26308,7 @@ processJSON();
       want.forEach(function (k) { chain = chain.then(function () { if (stop()) return; prog({ type: k, phase: "starting", done: 0, total: 0 }); return runType(k); }); });
       return chain.then(function () {
         want.forEach(function (k) { var st = stats[k]; if (!st || st.failed <= 0) return;
-          if (st.read > 0) warnings.push(TYPES[k].label + ": " + st.failed + " of " + (st.read + st.failed) + " could not be read — they are NOT covered by this result (" + (st.errors[0] || "") + ").");
+          if (st.read > 0) warnings.push(TYPES[k].label + ": " + st.failed + " of " + (st.read + st.failed) + " could not be read — they are NOT covered by this result (" + st.errors.slice(0, 5).join(" | ").replace(/ GackId: [^|]*/g, "") + ").");
           else if (!st.aborted) warnings.push(TYPES[k].label + ": all " + st.failed + " reads failed (" + (st.errors[0] || "") + "). Result for this type is UNKNOWN, not clean."); });
         return nameHits().catch(function () {}).then(function () {
         results.sort(function (a, b) { return ORDER.indexOf(a.type) - ORDER.indexOf(b.type) || String(a.name).localeCompare(String(b.name)); });
