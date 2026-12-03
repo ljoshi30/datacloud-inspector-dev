@@ -25789,7 +25789,7 @@ processJSON();
     // worker writes the doc server-side. Used ONLY after we've LEARNED this org blocks the silent write
     // (so permissive orgs never see a tab). window.open must fire synchronously on the click gesture.
     var PING_ENABLED  = true;      // LIVE — silent Firestore write (no tab). Opt-out + per-feature/day throttle still apply.
-    var PING_VERSION  = "1.2.740"; // replaced per build by build.js (coarse, not identifying)
+    var PING_VERSION  = "1.2.741"; // replaced per build by build.js (coarse, not identifying)
     // Which build is this ping coming from? Public build keeps "public"; the @strip block below
     // overrides it to "dev" ONLY in the full/dev build (strip removes the override for public).
     var PING_BUILD    = "public";
@@ -26288,7 +26288,7 @@ processJSON();
               if (entry.partial) st.errors.push(id + ": only part of the definition was readable");
               if (hits.length) results.push({ type: k, typeLabel: t.label, id: id, name: idMap[id] || id, details: hits, url: "/lightning/r/" + t.entity + "/" + id + "/view" });
             }, function (e) {
-              st.failed++; if (st.errors.length < 5) st.errors.push(id + ": " + (e && e.message || e));
+              st.failed++; if (st.errors.length < 5) st.errors.push((idMap[id] ? "“" + idMap[id] + "” " : "") + id + ": " + (e && e.message || e));
               if (st.failed >= 3 && st.read === 0 && !st.aborted) { aborted = true; st.aborted = true; warnings.push(t.label + ": stopped — the first " + st.failed + " reads all failed (" + (e && e.message || e) + "). Result for this type is UNKNOWN, not clean."); }
             }).then(function () { prog({ type: k, phase: "reading", done: ++d, total: ids.length }); });
           }, function () { return stop() || aborted; }).then(function () { st.cached = ctx.cached; });
