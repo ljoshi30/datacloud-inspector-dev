@@ -26343,7 +26343,9 @@ processJSON();
                 if (r.state === "SUCCESS") { var h = harvest(r.returnValue, "85R"); Object.keys(h).forEach(function (a) { if (spaceBy.activation[a] == null && spaceBy.segment[sid] != null) spaceBy.activation[a] = spaceBy.segment[sid]; if (!acts[a] || !acts[a] && h[a]) acts[a] = h[a]; }); }
               }).then(function () { prog({ type: k, phase: "finding activations", done: ++d, total: ids.length }); });
             }, stop).then(function () {
+              var viaHist = Object.keys(acts).length;
               Object.keys(direct).forEach(function (a) { if (!(a in acts) || (!acts[a] && direct[a])) acts[a] = direct[a]; });
+              notes.push("Activations — " + Object.keys(direct).length + " from the All list, " + viaHist + " through the history of " + ids.length + " segments (" + histOk + " answered, " + histBad + " failed); " + Object.keys(acts).length + " in total.");
               if (!Object.keys(acts).length) warnings.push("Activations: asked " + ids.length + " segments for their activations — " + histOk + " answered with none, " + histBad + " failed" + (histErr ? " (" + histErr + ")" : "") + ". " + (histBad ? "Result UNKNOWN." : "So no activation exists on these segments."));
               return acts;
             });
@@ -26359,6 +26361,8 @@ processJSON();
             if (aborted) return;
             return readEntry(t, id, ctx).then(function (entry) {
               st.read++;
+              if (entry.maps) { ctx.rows = (ctx.rows || 0) + entry.maps.length; var core = field.toLowerCase().replace(/__c$/, "");
+                entry.maps.forEach(function (m) { [m.sf, m.tf].forEach(function (nm) { var l = String(nm || "").toLowerCase(); if (l && l !== field.toLowerCase() && core.length >= 5 && (l.indexOf(core) >= 0 || (l.length >= 5 && core.indexOf(l.replace(/__c$/, "")) >= 0))) { ctx.near = ctx.near || {}; ctx.near[nm] = (ctx.near[nm] || 0) + 1; } }); }); }
               var hits = hitsOf(t, entry, field, obj);
               if (entry.partial) st.errors.push(id + ": only part of the definition was readable");
               if (hits.length) results.push({ type: k, typeLabel: t.label, id: id, name: idMap[id] || id, details: hits, url: "/lightning/r/" + t.entity + "/" + id + "/view" });
@@ -26367,6 +26371,7 @@ processJSON();
               if (st.failed >= 3 && st.read === 0 && !st.aborted) { aborted = true; st.aborted = true; warnings.push(t.label + ": stopped — the first " + st.failed + " reads all failed (" + (e && e.message || e) + "). Result for this type is UNKNOWN, not clean."); }
             }).then(function () { prog({ type: k, phase: "reading", done: ++d, total: ids.length }); });
           }, function () { return stop() || aborted; }).then(function () { st.cached = ctx.cached;
+            if (k === "mapping") notes.push(t.label + " — " + (ctx.rows || 0) + " field mappings read in total; " + (ctx.near ? "similar (NOT exact) field names seen: " + Object.keys(ctx.near).slice(0, 6).join(", ") : "no similar field name seen") + ".");
             if (k === "mapping" && ctx.perSpace) notes.push(t.label + " — mappings read in data spaces: " + Object.keys(ctx.perSpace).map(function (sp) { var c = ctx.perSpace[sp]; return sp + " (" + c.withMaps + " of " + c.streams + " streams have mappings" + (c.failed ? ", " + c.failed + " not readable" : "") + ")"; }).join("; ") + "."); });
         }, function (e) { warnings.push(t.label + ": could not list components (" + (e && e.message || e) + "). Result for this type is UNKNOWN, not clean."); st.failed = -1; });
       }

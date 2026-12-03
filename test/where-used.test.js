@@ -119,5 +119,7 @@ function mk(over) {
     ok("all candidate spaces were asked", ["Bad Label", "default", "TDI"].every(x => spacesAsked.indexOf(x) >= 0), spacesAsked.join());
     ok("a space that errors does not fail the stream", r8.stats.mapping.failed === 0 && r8.stats.mapping.read === 2);
     ok("note shows per-space result", r8.notes.some(n => /TDI \(1 of 2 streams have mappings/.test(n)), r8.notes.join(" | ")); }
+  { const r9 = await core(mk()).scan({ field: "Account_Notes", dataSpace: "default", types: ["mapping", "activation"] });
+    ok("diagnostic notes: mapping rows + similar names; activation sources", r9.notes.some(n => /field mappings read in total/.test(n)) && r9.notes.some(n => /similar \(NOT exact\) field names seen: Account_Notes__c/.test(n)) && r9.notes.some(n => /Activations — .* from the All list, .* through the history/.test(n)), r9.notes.join(" | ")); }
   console.log("\n" + pass + " passed, " + fail + " failed"); process.exit(fail ? 1 : 0);
 })();
