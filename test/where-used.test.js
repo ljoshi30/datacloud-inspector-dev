@@ -60,6 +60,13 @@ function mk(over) {
   res = await core(mk((d) => /getRecord/.test(d) ? { state: "SUCCESS", returnValue: { nothing: 1 } } : null)).scan({ field: F, types: ["segment"] });
   ok("segment response lacking criteria is a failure, not 'clean'", res.stats.segment.failed > 0 && res.warnings.some(w => /UNKNOWN/.test(w)));
 
+  console.log("\n4b. verdict is never 'clean' unless something was read and nothing skipped");
+  const vd = core(mk()).verdict;
+  ok("nothing read → unknown", vd({ field: "X", results: [], warnings: ["w"], stats: { ci: { read: 0 } } }).level === "unknown");
+  ok("read some + warning → unknown", vd({ field: "X", results: [], warnings: ["w"], stats: { ci: { read: 3 } } }).level === "unknown");
+  ok("read all, no warning → clean", vd({ field: "X", results: [], warnings: [], stats: { ci: { read: 3 } } }).level === "clean");
+  ok("hits → found", vd({ field: "X", results: [{}], warnings: [], stats: { ci: { read: 3 } } }).level === "found");
+
   console.log("\n5. cancel + recent-only warning");
   let k = 0; res = await core(mk()).scan({ field: F, dataSpace: "default", isCancelled: () => ++k > 6 });
   ok("cancel returns a partial result flagged cancelled", res.cancelled === true);

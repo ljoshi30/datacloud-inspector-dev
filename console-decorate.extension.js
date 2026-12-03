@@ -26246,7 +26246,14 @@ processJSON();
         return { field: field, object: obj, results: results, warnings: warnings, stats: stats, cancelled: !!stop() };
       });
     }
-    return { scan: scan, tokensOf: tokensOf, harvest: harvest, pickAllList: pickAllList, mappingTriples: mappingTriples, TYPES: TYPES, ORDER: ORDER };
+    function verdict(res) {   // never "clean" unless something was actually read and nothing was left unchecked
+      var read = 0; Object.keys(res.stats).forEach(function (k) { read += res.stats[k].read || 0; });
+      if (res.results.length) return { level: "found", text: res.results.length + " place" + (res.results.length === 1 ? "" : "s") + " use " + res.field + (res.warnings.length ? " (some parts were NOT checked — see warnings)" : "") };
+      if (!read) return { level: "unknown", text: "NOT CHECKED — nothing could be read, so this does NOT mean " + res.field + " is unused" };
+      if (res.warnings.length) return { level: "unknown", text: "Not found in what could be read, but some parts were NOT checked (see warnings) — not a safe-to-delete answer" };
+      return { level: "clean", text: "No place found that uses " + res.field + " — all " + read + " components read" };
+    }
+    return { scan: scan, verdict: verdict, tokensOf: tokensOf, harvest: harvest, pickAllList: pickAllList, mappingTriples: mappingTriples, TYPES: TYPES, ORDER: ORDER };
   }
   /* WU-CORE-END */
 
@@ -26254,8 +26261,21 @@ processJSON();
     try {
       var _wuStore = {}, _wuCancel = false, _wuPanel = null, _wuLast = null;
       function wuPost(list, retried) {
+        return wuReady().then(function () { return wuSend(list, retried); });
+      }
+      function wuReady() {   // the page fires /aura calls constantly; our hook copies the session from the first one. Wait for it instead of failing.
         try { installAuraSniffer(); primeCredsFromAura(); } catch (e) {}
-        if (!haveCredsOnly()) return Promise.reject(new Error("Session not connected. Click anything in Salesforce (open a list or record), then retry."));
+        return new Promise(function (resolve, reject) {
+          var t0 = Date.now();
+          (function poll() {
+            try { primeCredsFromAura(); } catch (e) {}
+            if (haveCredsOnly()) { resolve(); return; }
+            if (Date.now() - t0 > 15000) { reject(new Error("Session not connected — click any tab, list or record in Salesforce, then Scan again.")); return; }
+            setTimeout(poll, 300);
+          })();
+        });
+      }
+      function wuSend(list, retried) {
         _auraQid = (_auraQid || 0) + 1; var q = _auraQid;
         var acts = list.map(function (a, i) { return { id: "dcwu-" + q + "-" + i + ";a", descriptor: a.descriptor, callingDescriptor: "UNKNOWN", params: a.params }; });
         var form = "message=" + encodeURIComponent(JSON.stringify({ actions: acts })) + "&aura.context=" + _auraSniff.context + "&aura.pageURI=" + (_auraSniff.pageURI || "") + "&aura.token=" + _auraSniff.token;
@@ -26294,7 +26314,7 @@ processJSON();
         var fIn = inp("Field API name, e.g. Email__c", field), oIn = inp("Object API name (optional)", obj), dIn = inp("Data space (for mappings)", (_auraSniff && _auraSniff.dataSpace) || "default");
         form.appendChild(fIn); form.appendChild(oIn); form.appendChild(dIn);
         var checks = {}, trow = el("div", "grid-column:1/-1;display:flex;flex-wrap:wrap;gap:12px;color:#cbd5e1;");
-        wuCore.ORDER.forEach(function (k) { var lb = el("label", "display:flex;gap:4px;align-items:center;cursor:pointer;"), c = document.createElement("input"); c.type = "checkbox"; c.checked = true; checks[k] = c; lb.appendChild(c); lb.appendChild(document.createTextNode(wuCore.TYPES[k].label)); trow.appendChild(lb); });
+        wuCore.ORDER.forEach(function (k) { var lb = el("label", "display:flex;gap:4px;align-items:center;cursor:pointer;"), c = document.createElement("input"); c.type = "checkbox"; c.checked = true; c.style.cssText = "width:16px;height:16px;accent-color:#22c55e;color-scheme:dark;cursor:pointer;"; checks[k] = c; lb.appendChild(c); lb.appendChild(document.createTextNode(wuCore.TYPES[k].label)); trow.appendChild(lb); });
         form.appendChild(trow);
         var brow = el("div", "grid-column:1/-1;display:flex;gap:8px;flex-wrap:wrap;");
         function btn(t, primary) { return el("button", "border:none;border-radius:6px;padding:6px 12px;cursor:pointer;font-weight:600;" + (primary ? "background:#22c55e;color:#052e16;" : "background:#334155;color:#e2e8f0;"), t); }
@@ -26313,7 +26333,8 @@ processJSON();
           out.textContent = "";
           var total = 0, counts = {}; res.results.forEach(function (r) { counts[r.type] = (counts[r.type] || 0) + 1; total++; });
           var cov = wuCore.ORDER.filter(function (k) { return res.stats[k]; }).map(function (k) { var s = res.stats[k]; return wuCore.TYPES[k].label + ": read " + s.read + " of " + s.listed + (s.cached ? " (" + s.cached + " cached)" : ""); }).join("  ·  ");
-          out.appendChild(el("div", "font-weight:700;margin:6px 0;color:" + (total ? "#f87171" : "#4ade80") + ";", total ? total + " place" + (total === 1 ? "" : "s") + " use " + res.field : "No place found that uses " + res.field + " (among what could be read)"));
+          var vd = wuCore.verdict(res);
+          out.appendChild(el("div", "font-weight:700;margin:6px 0;color:" + ({ found: "#f87171", unknown: "#fbbf24", clean: "#4ade80" })[vd.level] + ";", vd.text));
           out.appendChild(el("div", "color:#94a3b8;font-size:11px;margin-bottom:8px;", "Coverage — " + cov));
           res.warnings.forEach(function (w) { out.appendChild(el("div", "color:#fbbf24;font-size:12px;margin:2px 0;", "⚠ " + w)); });
           var lastT = "";
@@ -26345,6 +26366,7 @@ processJSON();
         document.body.appendChild(b);
       }
       wuFab();
+      try { installAuraSniffer(); } catch (e) {}   // start collecting the session as soon as the tool loads
     } catch (e) {}
   })();
   /* @strip:end */
