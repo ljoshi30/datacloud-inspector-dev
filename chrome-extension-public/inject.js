@@ -6622,6 +6622,7 @@
   var _graphCalls = {};   // graph name -> data space, learned from Salesforce's own View calls
   function absorbAuraForm(body) {
     var s = String(body || "");
+    _auraSniff.seen = (_auraSniff.seen || 0) + 1;
     var parts = s.split("&"), map = {};
     parts.forEach(function (p) { var i = p.indexOf("="); if (i > 0) map[p.slice(0, i)] = p.slice(i + 1); });
     if (map["aura.context"]) _auraSniff.context = map["aura.context"];   // keep URL-encoded (posted verbatim)
@@ -18840,7 +18841,7 @@ processJSON();
     // worker writes the doc server-side. Used ONLY after we've LEARNED this org blocks the silent write
     // (so permissive orgs never see a tab). window.open must fire synchronously on the click gesture.
     var PING_ENABLED  = true;      // LIVE — silent Firestore write (no tab). Opt-out + per-feature/day throttle still apply.
-    var PING_VERSION  = "1.2.730"; // replaced per build by build.js (coarse, not identifying)
+    var PING_VERSION  = "1.2.731"; // replaced per build by build.js (coarse, not identifying)
     // Which build is this ping coming from? Public build keeps "public"; the @strip block below
     // overrides it to "dev" ONLY in the full/dev build (strip removes the override for public).
     var PING_BUILD    = "public";

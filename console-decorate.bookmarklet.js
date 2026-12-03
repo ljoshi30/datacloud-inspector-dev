@@ -7213,6 +7213,7 @@
   var _graphCalls = {};   // graph name -> data space, learned from Salesforce's own View calls
   function absorbAuraForm(body) {
     var s = String(body || "");
+    _auraSniff.seen = (_auraSniff.seen || 0) + 1;
     var parts = s.split("&"), map = {};
     parts.forEach(function (p) { var i = p.indexOf("="); if (i > 0) map[p.slice(0, i)] = p.slice(i + 1); });
     if (map["aura.context"]) _auraSniff.context = map["aura.context"];   // keep URL-encoded (posted verbatim)
@@ -26275,7 +26276,8 @@ processJSON();
             }
             try { primeCredsFromAura(); } catch (e) {}
             if (haveCredsOnly()) { resolve(); return; }
-            if (Date.now() - t0 > 15000) { reject(new Error("Session not connected — in Salesforce, sort any column once (or open a list/record), then Scan again.")); return; }
+            if (Date.now() - t0 > 15000) { var dg = ""; try { var A = window.$A; var cx = A && A.getContext && A.getContext(); dg = " [diag: $A=" + (A ? "yes" : "no") + ", ctx=" + (cx ? "yes" : "no") + ", csrf=" + (cx && cx.getCsrfToken ? "fn" : "no") + ", aura-requests-seen=" + (_auraSniff.seen || 0) + ", hook=" + (_auraSniff.installed ? "on" : "off") + ", page=" + location.pathname.split("/").slice(0, 3).join("/") + "]"; } catch (e) {}
+              reject(new Error("Session not connected — in Salesforce, sort any column once (or open a list/record), then Scan again." + dg)); return; }
             setTimeout(poll, 300);
           })();
         });
