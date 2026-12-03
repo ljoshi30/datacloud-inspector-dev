@@ -25810,7 +25810,7 @@ processJSON();
     // worker writes the doc server-side. Used ONLY after we've LEARNED this org blocks the silent write
     // (so permissive orgs never see a tab). window.open must fire synchronously on the click gesture.
     var PING_ENABLED  = true;      // LIVE — silent Firestore write (no tab). Opt-out + per-feature/day throttle still apply.
-    var PING_VERSION  = "1.2.749"; // replaced per build by build.js (coarse, not identifying)
+    var PING_VERSION  = "1.2.750"; // replaced per build by build.js (coarse, not identifying)
     // Which build is this ping coming from? Public build keeps "public"; the @strip block below
     // overrides it to "dev" ONLY in the full/dev build (strip removes the override for public).
     var PING_BUILD    = "public";
@@ -26588,9 +26588,12 @@ processJSON();
           var cov = wuCore.ORDER.filter(function (k) { return res.stats[k]; }).map(function (k) { var s = res.stats[k]; return wuCore.TYPES[k].label + ": read " + s.read + " of " + s.listed + (s.cached ? " (" + s.cached + " cached)" : ""); }).join("  ·  ");
           var vd = wuCore.verdict(res);
           out.appendChild(el("div", "font-weight:700;margin:6px 0;color:" + ({ found: "#f87171", unknown: "#fbbf24", clean: "#4ade80" })[vd.level] + ";", vd.text));
-          out.appendChild(el("div", "color:#94a3b8;font-size:11px;margin-bottom:8px;", "Coverage — " + cov));
           res.warnings.forEach(function (w) { out.appendChild(el("div", "color:#fbbf24;font-size:12px;margin:2px 0;", "⚠ " + w)); });
-          (res.notes || []).forEach(function (w) { out.appendChild(el("div", "color:#94a3b8;font-size:11px;margin:1px 0;", "ℹ " + w)); });
+          var det = document.createElement("details"); det.style.cssText = "margin:6px 0 8px;";
+          var sm = el("summary", "cursor:pointer;color:#94a3b8;font-size:12px;", "What was scanned — " + cov + (res.notes && res.notes.length ? "  (" + res.notes.length + " details)" : ""));
+          det.appendChild(sm);
+          (res.notes || []).forEach(function (w) { det.appendChild(el("div", "color:#94a3b8;font-size:11px;margin:1px 0 1px 12px;", "ℹ " + w)); });
+          out.appendChild(det);
           var lastT = "";
           res.results.forEach(function (r) {
             if (r.typeLabel !== lastT) { lastT = r.typeLabel; out.appendChild(el("div", "margin:10px 0 4px;color:#7dd3fc;font-weight:700;", r.typeLabel + " (" + counts[r.type] + ")")); }
