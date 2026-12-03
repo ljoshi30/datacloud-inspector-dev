@@ -15945,10 +15945,15 @@ processJSON();
   // Objects whose ALL-items list view is known (the same names the Where-used scan reads). The ⧉ must open THESE,
   // never the default "Recently Viewed" list that a bare /home or /list route shows.
   var DC_ALL_VIEWS = { MarketSegment: "All_MarketSegments", IdentityResolution: "All_IdentityResolutions", MktCalculatedInsight: "All_MktCalculatedInsights", MarketSegmentActivation: "All_MarketSegmentActivations", DataStream: "All_DataStreams" };
+  // Any OTHER object: its All view is DISCOVERED from Salesforce (dev build, see __dcAllViewFor) and remembered here.
+  var DC_ALLVIEW_LS = "dc_allview_v1";
+  function dcAllViewCache() { try { return JSON.parse(localStorage.getItem(DC_ALLVIEW_LS) || "{}") || {}; } catch (e) { return {}; } }
+  function dcAllViewSave(obj, view) { try { var m = dcAllViewCache(); m[obj] = view; localStorage.setItem(DC_ALLVIEW_LS, JSON.stringify(m)); } catch (e) {} }
+  function dcObjOfRoute(route) { var m = /\/lightning\/o\/([A-Za-z0-9_]+)\/(?:home|list)(?:[?#].*)?$/.exec(route || ""); return m ? m[1] : ""; }
   function dcAllViewRoute(route) {
     try {
       var m = /^((?:https?:\/\/[^\/]+)?\/lightning\/o\/([A-Za-z0-9_]+))\/(?:home|list)(?:[?#].*)?$/.exec(route || "");
-      if (m && DC_ALL_VIEWS[m[2]]) return m[1] + "/list?filterName=" + DC_ALL_VIEWS[m[2]];
+      if (m) { var v = DC_ALL_VIEWS[m[2]] || dcAllViewCache()[m[2]]; if (v) return m[1] + "/list?filterName=" + v; }
     } catch (e) {}
     return route;
   }
@@ -16175,6 +16180,12 @@ processJSON();
       var btn = dcGetNavBtn();
       try { btn.href = hit.abs ? hit.route : (location.origin + hit.route); } catch (er) { return; }
       btn.title = "Open " + hit.label + " in a new tab";
+      try {   // object not in the known list → ask Salesforce which list view shows ALL its items (dev build), then update the link
+        var ob = dcObjOfRoute(hit.route);
+        if (ob && !DC_ALL_VIEWS[ob] && !dcAllViewCache()[ob] && window.__dcAllViewFor) {
+          window.__dcAllViewFor(ob).then(function (v) { if (v && btn.title === "Open " + hit.label + " in a new tab") btn.href = (hit.abs ? "" : location.origin) + dcAllViewRoute(hit.route); }, function () {});
+        }
+      } catch (er) {}
       var r; try { r = hit.el.getBoundingClientRect(); } catch (er) { return; }
       if (!r || !r.height) return;
       btn.style.top = Math.round(r.top + r.height / 2 - 11) + "px";
@@ -18852,7 +18863,7 @@ processJSON();
     // worker writes the doc server-side. Used ONLY after we've LEARNED this org blocks the silent write
     // (so permissive orgs never see a tab). window.open must fire synchronously on the click gesture.
     var PING_ENABLED  = true;      // LIVE — silent Firestore write (no tab). Opt-out + per-feature/day throttle still apply.
-    var PING_VERSION  = "1.2.744"; // replaced per build by build.js (coarse, not identifying)
+    var PING_VERSION  = "1.2.745"; // replaced per build by build.js (coarse, not identifying)
     // Which build is this ping coming from? Public build keeps "public"; the @strip block below
     // overrides it to "dev" ONLY in the full/dev build (strip removes the override for public).
     var PING_BUILD    = "public";
