@@ -21457,6 +21457,16 @@ processJSON();
    * Matches both the left vertical nav AND the top nav (harmless there — those already work,
    * but a ⧉ is still a convenient explicit new-tab affordance). Pure body-overlay, no DOM
    * mutation. */
+  // Objects whose ALL-items list view is known (the same names the Where-used scan reads). The ⧉ must open THESE,
+  // never the default "Recently Viewed" list that a bare /home or /list route shows.
+  var DC_ALL_VIEWS = { MarketSegment: "All_MarketSegments", IdentityResolution: "All_IdentityResolutions", MktCalculatedInsight: "All_MktCalculatedInsights", MarketSegmentActivation: "All_MarketSegmentActivations", DataStream: "All_DataStreams" };
+  function dcAllViewRoute(route) {
+    try {
+      var m = /^((?:https?:\/\/[^\/]+)?\/lightning\/o\/([A-Za-z0-9_]+))\/(?:home|list)(?:[?#].*)?$/.exec(route || "");
+      if (m && DC_ALL_VIEWS[m[2]]) return m[1] + "/list?filterName=" + DC_ALL_VIEWS[m[2]];
+    } catch (e) {}
+    return route;
+  }
   var DC_NAV_ROUTES = {
     "Data Streams": "/lightning/o/DataStream/home",
     "Data Lake Objects": "/lightning/o/DataLakeObjectInstance/home",
@@ -21528,10 +21538,10 @@ processJSON();
   function dcRouteForLabel(label) {
     if (!label) return "";
     var harvested = dcHarvestNavRoutes();
-    if (harvested[label]) return harvested[label];
+    if (harvested[label]) return dcAllViewRoute(harvested[label]);
     var learned = dcLoadLearnedRoutes();
-    if (learned[label]) return learned[label];
-    return DC_NAV_ROUTES[label] || "";
+    if (learned[label]) return dcAllViewRoute(learned[label]);
+    return dcAllViewRoute(DC_NAV_ROUTES[label] || "");
   }
   // Find the currently-ACTIVE left-nav item's label (the page we're on right now).
   // The active item drops the "non-active" class / gains slds-is-active or aria-current.
@@ -21622,7 +21632,7 @@ processJSON();
     // 1) the anchor's OWN real href (top-bar / label-action items carry it directly)
     var href = ""; try { href = (el.getAttribute && el.getAttribute("href")) || ""; } catch (e) {}
     if (href && href !== "#" && !/^javascript:/i.test(href) && /^(\/lightning\/|\/one\/|https?:)/i.test(href)) {
-      return { label: lbl, route: href, el: el, abs: /^https?:/i.test(href) };
+      return { label: lbl, route: dcAllViewRoute(href), el: el, abs: /^https?:/i.test(href) };
     }
     // 2) empty-href left-nav item → label → harvested top-bar href / learned / seed. Covers
     //    every item (incl. future ones) with no hardcoding; never fabricated.
@@ -25789,7 +25799,7 @@ processJSON();
     // worker writes the doc server-side. Used ONLY after we've LEARNED this org blocks the silent write
     // (so permissive orgs never see a tab). window.open must fire synchronously on the click gesture.
     var PING_ENABLED  = true;      // LIVE — silent Firestore write (no tab). Opt-out + per-feature/day throttle still apply.
-    var PING_VERSION  = "1.2.743"; // replaced per build by build.js (coarse, not identifying)
+    var PING_VERSION  = "1.2.744"; // replaced per build by build.js (coarse, not identifying)
     // Which build is this ping coming from? Public build keeps "public"; the @strip block below
     // overrides it to "dev" ONLY in the full/dev build (strip removes the override for public).
     var PING_BUILD    = "public";

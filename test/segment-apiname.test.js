@@ -483,6 +483,7 @@ console.log("\n6e. nav ⧉ gate: dcNavAnchorToItem (new DC nav markup from probe
     // stubs the gate depends on:
     dcNavLabelOf: function (el) { return (el._attrs["aria-label"] || el._attrs.title || el._text || ""); },
     dcRouteForLabel: function (lbl) { return ({ "Segments": "/lightning/o/MarketSegment/home", "Data Streams": "/lightning/o/DataStream/home" })[lbl] || ""; },
+    dcAllViewRoute: function (r) { return r; },
     location: { origin: "https://x.my.salesforce.com" }
   };
   vm6e.runInNewContext(grab("dcNavAnchorToItem") + "\nthis.dcNavAnchorToItem = dcNavAnchorToItem;", sb);
