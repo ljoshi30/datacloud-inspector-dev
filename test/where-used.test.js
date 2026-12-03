@@ -119,6 +119,17 @@ function mk(over) {
     ok("all candidate spaces were asked", ["Bad Label", "default", "TDI"].every(x => spacesAsked.indexOf(x) >= 0), spacesAsked.join());
     ok("a space that errors does not fail the stream", r8.stats.mapping.failed === 0 && r8.stats.mapping.read === 2);
     ok("note shows per-space result", r8.notes.some(n => /TDI \(1 of 2 streams have mappings/.test(n)), r8.notes.join(" | ")); }
+  console.log("\n9. page's own getItems (LIST) is unioned with the ui-api list");
+  { const ACTS = Array.from({ length: 22 }, (_, i) => "85RAAAAAAAAAA" + String(100 + i)); const seenLayouts = [];
+    const ov = (d, p) => {
+      if (/getItems/.test(d)) { seenLayouts.push(p.layoutType + ":" + p.filterName); if (p.entityName !== "MarketSegmentActivation" || p.filterName !== "All_MarketSegmentActivations" || p.layoutType !== "LIST") return { state: "SUCCESS", returnValue: { result: [] } };
+        const rows = ACTS.slice(p.offset, p.offset + 10); return { state: "SUCCESS", returnValue: { result: rows.map(id => ({ record: { Id: id, Name: "act " + id } })) } }; }
+      if (/postListRecordsByName/.test(d)) return { state: "SUCCESS", returnValue: { count: 2, nextPageToken: null, records: ACTS.slice(0, 2).map(id => ({ id, fields: { Name: { value: "act" } } })) } };
+      if (/loadMarketSegmentActivationsHistory/.test(d)) return { state: "SUCCESS", returnValue: { items: [] } };
+      return null; };
+    const r11 = await core(mk(ov)).scan({ field: F, object: O, dataSpace: "", types: ["activation"] });
+    ok("all 22 activations listed (page's call), not just the 2 the ui-api list gives", r11.stats.activation.listed === 22, JSON.stringify(r11.stats.activation));
+    ok("getItems is sent with the LIST layout + the All view (what the page sends)", seenLayouts.indexOf("LIST:All_MarketSegmentActivations") >= 0 && seenLayouts.every(x => !/^SEARCH:All_/.test(x)), seenLayouts.join()); }
   { const ov = (d, p) => { if (/getDataModelingInfoWithDataSpace/.test(d)) return { state: "SUCCESS", returnValue: { info: { dataSpaceName: "TDI", other: 1 } } };
       if (!/getDSE/.test(d)) return null;
       return { state: "SUCCESS", returnValue: { m: p.dataSpaceName === "TDI" && p.recordId === DS[0] ? [{ source: { entityName: "DLO_x__dll", fieldName: "a" }, target: { entityName: O, fieldName: F } }] : [] } }; };

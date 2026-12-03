@@ -26153,7 +26153,7 @@ processJSON();
         return out;
       }
       function page(filter, offset) {
-        return env.call(D.items, { filterName: filter, entityName: t.entity, pageSize: PAGE, layoutType: "SEARCH", sortBy: null, getCount: false, enableRowActions: false, offset: offset }).then(function (r) {
+        return env.call(D.items, { filterName: filter, entityName: t.entity, pageSize: PAGE, layoutType: (filter === "__Recent" ? "SEARCH" : "LIST"), sortBy: null, getCount: false, enableRowActions: false, offset: offset }).then(function (r) {   // LIST + the view name is exactly what the list page itself sends (SEARCH ignores the view)
           if (r.state !== "SUCCESS") throw new Error(errMsg(r));
           var h = harvest(r.returnValue, t.prefix), fresh = 0, n = Object.keys(h).length;
           Object.keys(h).forEach(function (id) { if (!(id in all)) { all[id] = h[id]; fresh++; } else if (!all[id] && h[id]) all[id] = h[id]; });
@@ -26177,7 +26177,17 @@ processJSON();
       }
       function listVia(f) {   // standard list API first (honours the list view); the older getItems call only if that fails
         var base = [t.entity + ".Id"], withName = base.concat([t.entity + ".Name"]), withSpace = withName.concat([t.entity + ".DataSpace.Name"]);
-        return pageR(f, null, withSpace, 0).catch(function () { all = {}; return pageR(f, null, withName, 0); }).catch(function () { all = {}; return pageR(f, null, base, 0); }).catch(function () { all = {}; return page(f, 0); });
+        // Two of Salesforce's own list calls, UNIONED: the one the list page uses (getItems, LIST layout — sees every row the page shows)
+        // and the newer ui-api one (also carries each row's data space). Either may be partial for some objects, so take both.
+        var viaA = 0, viaB = 0, errA = null, errB = null;
+        return page(f, 0).then(function () { viaA = Object.keys(all).length; }, function (e) { errA = e; })
+          .then(function () { return pageR(f, null, withSpace, 0).catch(function () { return pageR(f, null, withName, 0); }).catch(function () { return pageR(f, null, base, 0); }); })
+          .then(function () { viaB = Object.keys(all).length - viaA; }, function (e) { errB = e; })
+          .then(function () {
+            var n = Object.keys(all).length;
+            if (notes && n) notes.push(t.label + " — list \"" + f + "\": " + viaA + " rows through the list page's own call" + (errA ? " (failed)" : "") + ", +" + Math.max(0, viaB) + " more from the second list call" + (errB ? " (failed)" : ""));
+            if (!n && (errA || errB)) throw errB || errA;
+          });
       }
       function viewsOf(rv) {   // every list view the page knows for this object: {apiName,label}
         var out = [];
