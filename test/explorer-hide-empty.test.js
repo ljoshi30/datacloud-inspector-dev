@@ -1,0 +1,125 @@
+// BEHAVIOR test: Hide-empty plan runs the REAL dcHideEmptyPlan from source across scenarios.
+const fs=require("fs"),path=require("path");
+const src=fs.readFileSync(path.join(__dirname,"..","console-decorate.extension.js"),"utf8");
+let n=0;const ok=(c,m)=>{n++;if(!c){console.error("FAIL: "+m);process.exit(1)}};
+const a=src.indexOf("  function dcHideEmptyPlan("),b=src.indexOf("  function showAllColumnsTable(",a);
+ok(a>0&&b>a,"helper found");
+const plan=new Function(src.slice(a,b)+";return dcHideEmptyPlan;")();
+const cols=["Id","A","B","C"];
+const rows=[{Id:1,A:null,B:"",C:"x"},{Id:2,A:undefined,B:null,C:null}];
+let p=plan(cols,rows,undefined,false);
+ok(p.emptyCount===2&&p.nonEmpty.join()==="Id,C","counts empties (null/undefined/'')");
+ok(p.autoColumns===null,"flag OFF: nothing auto-hidden");
+p=plan(cols,rows,undefined,true);
+ok(p.autoColumns&&p.autoColumns.join()==="Id,C","S1 flag ON + fresh full render (reload/new object): auto-hides, so the checkbox is never ticked while all columns show");
+const shown=plan(["Id","C"],rows,cols,true);
+ok(shown.autoColumns===null&&shown.full.join()===cols.join(),"S2 already reduced: no re-render loop, full set kept for CSV");
+ok(plan(cols,[{Id:1,A:2,B:3,C:4}],undefined,true).autoColumns===null,"S3 nothing empty: no change");
+const allE=plan(cols,[{Id:null,A:null,B:null,C:null}],undefined,true);
+ok(allE.autoColumns===null&&!allE.canHide,"S4 ALL empty: never hide everything, no checkbox");
+const later=plan(["Id","C"],[{Id:1,A:"now",B:null,C:1}],cols,true);
+ok(later.nonEmpty.join()==="Id,A,C","S5 new rows (filter/reload) with data in a formerly-empty col: recomputed from FULL set");
+ok(plan(cols,[],undefined,true).autoColumns===null,"S6 no rows: no-op");
+// wiring
+ok(/hideCb\.checked = columns\.length < fullCols\.length/.test(src),"checkbox reflects what is actually shown");
+ok(/_hep\.autoColumns\) \{ return showAllColumnsTable/.test(src),"auto-apply wired at render start");
+console.log("explorer-hide-empty: "+n+" checks passed");
+const rl=src.indexOf("var _reloadCols = allColumns || columns;");
+ok(rl>0&&/loadColumnsDataCached\(objectName, _reloadCols, want, true\)/.test(src.slice(rl,rl+300)),"Reload fetches the FULL column set, not the Hide-empty subset");
+ok(/_originalColumns\[objectName\] = allColumns \|\| columns;/.test(src),"first-open original keeps the full column set");
+console.log("explorer-hide-empty (reload wiring): "+n+" checks passed");
+const k0=src.indexOf("  function _dataCacheKey("),k1=src.indexOf("  function loadColumnsDataCached(",k0);
+let curDs="A";const keyFn=new Function("resolveDataSpace","DC_MAX_FETCH_ROWS",src.slice(k0,k1)+";return _dataCacheKey;")(()=>curDs,50000);
+const kA=keyFn(["x","y"],100,"Obj");curDs="B";const kB=keyFn(["x","y"],100,"Obj");
+ok(kA!==kB,"same object + columns in a DIFFERENT data space gets a different cache key (no stale rows)");
+curDs="B";ok(keyFn(["x","y"],100,"Obj")===kB,"same space -> same key (cache still hits)");
+console.log("explorer cache key: "+n+" checks passed");
+ok(!/showAllColumnsTable\(objectName, origCols, _originalRows\[objectName\], origWant, allColumns\)/.test(src),"Back to original no longer passes the SQL result's columns as the full set");
+ok(/_originalColumns\[objectName\] \|\| columns, _originalRows\[objectName\], _originalWantRows\[objectName\] \|\| wantRows, _originalColumns\[objectName\] \|\| allColumns/.test(src),"Clear passes the original full set");
+const f=src.indexOf("function finishOk(res) {");ok(/if \(!res\.rows \|\| !res\.rows\.length\)[^\n]*return;/.test(src.slice(f,f+700)) && src.slice(f,f+700).indexOf("return;")<src.slice(f,f+900).indexOf("_filterState"),"0-row SQL result returns BEFORE touching _filterState / closing the editor");
+console.log("explorer sql-restore: "+n+" checks passed");
+ok(/td\.className = "dc-sp"/.test(src)&&/td:not\(\.dc-sp\):nth-child\(/.test(src),"scroll spacer cell is excluded from hidden-column CSS (hiding column 1 no longer collapses the scrollbar)");
+console.log("explorer colviz spacer: "+n+" checks passed");
+ok(!/\/\[",\\n\]\/\.test\(s\)/.test(src),"every CSV escaper quotes a bare carriage return too");
+console.log("explorer csv cr: "+n+" checks passed");
+ok(/_explorerCancelFn = function \(\) \{\s*_explorerExportCancel = true;/.test(src)&&/function closeAllColumnsTable\(\) \{ try \{ if \(_explorerCancelFn\)/.test(src),"closing/re-rendering the table cancels a running export");
+ok(/var btnTotal = isFiltered \? \(_originalTotal\[objectName\] \|\| 0\)/.test(src),"Export All never uses a filter's count");
+ok(/cnt > rows\.length && !\(_filterState\[objectName\] && _filterState\[objectName\]\.active\)/.test(src),"filtered COUNT does not rewrite Export All's total");
+// behaviour: cancel fn ordering — close runs the PREVIOUS render's canceller, then new render installs its own
+const c0=src.indexOf("  var _explorerCancelFn = null;"),c1=src.indexOf("\n",src.indexOf("function closeAllColumnsTable()",c0));
+const cl=new Function("allColsTableEl","document",src.slice(c0,c1)+";return {set:f=>{_explorerCancelFn=f},close:closeAllColumnsTable};")(null,{getElementById:()=>null});
+let flag=false;cl.set(()=>{flag=true});cl.close();ok(flag,"BEHAVIOR: close() fires the registered export canceller");
+console.log("explorer export cancel/total: "+n+" checks passed");
+const d0=src.indexOf("  function dcFromTableName("),d1=src.indexOf("\n",d0);
+const fromName=new Function(src.slice(d0,d1)+";return dcFromTableName;")();
+ok(fromName('"EX_Individual__dlm"')==="EX_Individual__dlm"&&fromName("Foo__dlm")==="Foo__dlm"&&fromName('"x"."Foo__dlm";')==="Foo__dlm","FROM table name parse (quoted, bare, schema-qualified)");
+ok(/dcFromTableName\(fromMatch\[1\]\)\.toLowerCase\(\) !== String\(objName\)\.toLowerCase\(\)/.test(src),"a different FROM table is refused before running");
+console.log("explorer from-guard: "+n+" checks passed");
+ok(/scroll\.id = "dc-allcols-scroll"/.test(src)&&/panel\.querySelector\("#dc-allcols-scroll"\)/.test(src)&&!/panel\.querySelector\("div\[style\*='flex:1'\]"\)/.test(src),"all-hidden overlay attaches to the table's scroll area, never the header");
+console.log("explorer overlay: "+n+" checks passed");
+ok(/handle\.addEventListener\("pointercancel", onCancel\)/.test(src)&&/const onCancel = \(\) => \{[\s\S]{0,900}renderOrder\(\);\s*\};/.test(src),"column drag has a pointercancel path that reverts without reordering");
+ok(/URL\.revokeObjectURL\(_bu\)/.test(src),"Export-All blob is released when its table closes");
+ok(/_mdl\.style\.display === "none"\) \{ clearSpot\(\); return; \}/.test(src),"sort-guide spotlight is removed while the column picker is hidden");
+console.log("explorer misc: "+n+" checks passed");
+ok(/function showSortHelp\(again, detail\)/.test(src)&&/showSortHelp\("Show selected columns' data", msg\)/.test(src)&&/showSortHelp\("Restore saved", rmsg\)/.test(src),"a failed load shows Salesforce's real error above the connect card (not the card alone)");
+console.log("explorer failed-load detail: "+n+" checks passed");
+ok(/_allErrs\.push\(/.test(src)&&/All attempts: /.test(src),"failed SQL load lists EVERY (table, data space) attempt with its error, not just the first");
+console.log("explorer all-attempts: "+n+" checks passed");
+{ // BEHAVIOR: the page-DOM data space never overrides the one Salesforce's own query used for the object
+  const a1=src.indexOf("  function dcAdoptPageDs("),a2=src.indexOf("  function resolveDataSpace(",a1);
+  ok(a1>0&&a2>a1,"dcAdoptPageDs found");
+  const mk=()=>{const st={_auraSniff:{dataSpace:null},_dsByObject:{},_dsGuess:{}};const g=new Function("_auraSniff","_dsByObject","_dsGuess",src.slice(a1,a2)+";return {adopt:dcAdoptPageDs,conf:dcDsConfirmed};")(st._auraSniff,st._dsByObject,st._dsGuess);return {st,f:g.adopt,conf:g.conf}};
+  let m=mk();m.st._dsByObject.Obj="SfRealSpace";m.st._auraSniff.dataSpace="SfRealSpace";m.f("Obj","SpaceTD");
+  ok(m.st._dsByObject.Obj==="SfRealSpace"&&m.st._auraSniff.dataSpace==="SfRealSpace","DOM guess does NOT overwrite the sniffed per-object data space");
+  m=mk();m.f("Obj","FromDom");ok(m.st._dsByObject.Obj==="FromDom"&&m.st._auraSniff.dataSpace==="FromDom","with nothing sniffed, the DOM value is used as a fallback");
+  m=mk();m.f("Obj","SpaceTD");ok(m.conf("Obj")===false,"a page-dropdown guess is NOT 'established' (auto-sort must still run)");
+  m=mk();m.st._dsByObject.Obj="Real";m.st._auraSniff.dataSpace="Real";ok(m.conf("Obj")===true,"a Salesforce-sniffed data space IS established");
+  ok(/delete _dsGuess\[q\.objectName\]/.test(src)&&/function establishDataSpace\(objectName, cb\) \{[^]{0,200}?if \(dcDsConfirmed\(objectName\)\)/.test(src),"establishDataSpace skips the auto-sort only for a confirmed space; sniffing clears the guess flag");
+}
+ok(/if \(\/\^dc\/i\.test\(String\(act\.id \|\| ""\)\)\) continue;/.test(src),"sniffer ignores our OWN calls (dc*, dcsql-, dcraw-, dcqe*) so our failed data-space guesses are never learned");
+{ // BEHAVIOR: data space read from the dropdown component's own value/options, never from page text
+  const a1=src.indexOf("  function dcPickDsFromCombobox("),a2=src.indexOf("  function readPageDataSpace(",a1);
+  ok(a1>0&&a2>a1,"combobox reader found");
+  const run=(els)=>new Function("eachElement","tagOf","document",src.slice(a1,a2)+";return dcReadDsFromComponentUncached();")((d,f)=>els.forEach(e=>f(e)),(e)=>e.tag,{});
+  const opts=[{label:"default",value:"default"},{label:"Example Space",value:"Example_Space_ds"}];
+  let r=run([{tag:"lightning-combobox",label:"Data Space",value:"Example_Space_ds",options:opts}]);
+  ok(r&&r.name==="Example_Space_ds"&&r.label==="Example Space","returns the option VALUE (API name) and its label, not the visible text");
+  ok(run([{tag:"lightning-combobox",label:"Data Space",value:"SpaceTD",options:opts}])===null,"a value that is not one of the component's own options is rejected (no guess)");
+  ok(run([{tag:"lightning-combobox",label:"Object type",value:"x",options:[{label:"x",value:"x"}]}])===null,"other comboboxes are ignored");
+  ok(run([{tag:"div",label:"Data Space",value:"TD"}])===null,"plain elements are ignored");
+  ok(/if \(_preDs && _pageDsAuth\)/.test(src)&&/_preDs2 && _pageDsAuth/.test(src)&&/_preDs3 && _pageDsAuth/.test(src),"pre-flight adopts the page value only when it is authoritative");
+  ok(!/_guessDs/.test(src)&&!/prefixMatch/.test(src)&&!/Strategy 1: find the "Data Space" label/.test(src)&&!/Strategy 3: look for any element/.test(src),"no data space is derived from page text or the object-name prefix");
+}
+ok(!/var px = fm\[1\]\.match/.test(src)&&!/Generic fallback: strip the FIRST underscore/.test(src)&&!/\.replace\(\/\^\[A-Z0-9\]\{2,6\}_\/, ""\)/.test(src),"no prefix-derived data space, no blind first-token table strip, no prefix-trimmed table label");
+ok(/if \(objectName && _dsByObject\[objectName\] != null && !_dsGuess\[objectName\]\) return \[_dsByObject\[objectName\]\];/.test(src)&&!/Object\.keys\(_dsByObject\)\.forEach/.test(src),"a confirmed per-object space is the ONLY candidate; spaces seen for other objects are never tried");
+ok(/dsLastObj === objectName/.test(src)&&/_auraSniff\.dsLastObj = q\.objectName/.test(src),"a sniffed space learned for another object is not reused");
+ok(/gotNum/.test(src)&&/Count returned no number/.test(src),"Count never shows a fake 0 when no number came back");
+ok(/__totalUnknown = true/.test(src)&&/&& !rows\.__totalUnknown/.test(src),"an unknown server total is never reported as complete");
+ok(!/if \(cands\.indexOf\("default"\) < 0\) cands\.push\("default"\)/.test(src)&&!/dsCandidates\.push\("default"\)/.test(src),"no forced 'default' retry after a confirmed space");
+{ // BEHAVIOR: sparse-rows prompt
+  const a1=src.indexOf("  function dcSparsePlan("),a2=src.indexOf("  function dcHideEmptyPlan(",a1);
+  ok(a1>0&&a2>a1,"dcSparsePlan found");
+  const f=new Function("sqlQuoteIdent",src.slice(a1,a2)+";return dcSparsePlan;")(n=>'"'+n+'"');
+  const E={a:null,b:""},D={a:"x",b:null};
+  let p=f(["a","b"],[E,E,E,D],5000,false);
+  ok(p.showPrompt&&p.emptyRows===3&&p.where==='("a" IS NOT NULL OR "b" IS NOT NULL)',"mostly-empty rows + more on server -> prompt with an OR-IS-NOT-NULL where");
+  ok(!f(["a","b"],[E,E,E,D],4,false).showPrompt,"no prompt when the loaded rows ARE the whole table (nothing more to find)");
+  ok(!f(["a","b"],[D,D,D,E],5000,false).showPrompt,"no prompt when most rows have data");
+  ok(f(["a"],[E,E],0,true).showPrompt,"unknown total counts as 'more may exist'");
+  ok(!f([],[E],5000,false).showPrompt&&!f(["a"],[],5000,false).showPrompt,"no prompt without columns or rows");
+  ok(/dcSparsePlan\(allColumns \|\| columns, rows/.test(src)&&/runFilter\(_sp\.where\)/.test(src),"prompt is wired to the existing filter query");
+}
+{ // BEHAVIOR: JSON cells open in Table view even when stored double-encoded or as an object
+  const a1=src.indexOf("  function dcParseJsonLoose("),a2=src.indexOf("  function showCellValue(",a1);
+  ok(a1>0&&a2>a1,"dcParseJsonLoose found");
+  const f=new Function(src.slice(a1,a2)+";return dcParseJsonLoose;")();
+  const o={a:[{x:1}]};
+  ok(f(JSON.stringify(o)).value.a[0].x===1,"plain JSON text parses");
+  const d=f(JSON.stringify(JSON.stringify(o)));ok(d&&d.value.a[0].x===1&&d.text===JSON.stringify(o),"double-encoded JSON string is unwrapped (was shown as plain text)");
+  ok(f(JSON.stringify(JSON.stringify(JSON.stringify(o)))).value.a.length===1,"triple-encoded is unwrapped too");
+  ok(f(o).value===o,"an already-parsed object is accepted");
+  ok(f("\uFEFF "+JSON.stringify(o)).value.a.length===1,"BOM/whitespace tolerated");
+  ok(f("hello")===null&&f("12")===null&&f('"just text"')===null&&f("")===null&&f(null)===null&&f("{bad")===null,"non-JSON stays plain text (no false positives)");
+  ok(/var _jl = dcParseJsonLoose\(value\)/.test(src)&&/dcParseJsonLoose\(s\)/.test(src),"Explorer viewer and Query Editor detector both use it");
+}
+console.log("explorer data-space source: "+n+" checks passed");
