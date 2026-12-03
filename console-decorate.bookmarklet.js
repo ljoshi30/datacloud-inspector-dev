@@ -26031,11 +26031,11 @@ processJSON();
     };
     var DM = "serviceComponent://ui.cdp.components.controllers.datastreams.DataModelingController/ACTION$";
     var TYPES = {
-      segment:    { key: "segment",    label: "Segments",             entity: "MarketSegment",           prefix: "1sg" },
-      ir:         { key: "ir",         label: "Identity Resolution",  entity: "IdentityResolution",      prefix: "1ir" },
-      ci:         { key: "ci",         label: "Calculated Insights",  entity: "MktCalculatedInsight",    prefix: "0kX" },
-      activation: { key: "activation", label: "Activations",          entity: "MarketSegmentActivation", prefix: "85R" },
-      mapping:    { key: "mapping",    label: "Data Stream mappings", entity: "DataStream",              prefix: "1ds" }
+      segment:    { key: "segment",    label: "Segments",             entity: "MarketSegment",           prefix: "1sg", view: "All_MarketSegments" },
+      ir:         { key: "ir",         label: "Identity Resolution",  entity: "IdentityResolution",      prefix: "1ir", view: "All_IdentityResolutions" },
+      ci:         { key: "ci",         label: "Calculated Insights",  entity: "MktCalculatedInsight",    prefix: "0kX", view: "All_MktCalculatedInsights" },
+      activation: { key: "activation", label: "Activations",          entity: "MarketSegmentActivation", prefix: "85R", view: "All_MarketSegmentActivations" },
+      mapping:    { key: "mapping",    label: "Data Stream mappings", entity: "DataStream",              prefix: "1ds", view: "All_DataStreams" }
     };
     var ORDER = ["segment", "ir", "ci", "activation", "mapping"];
     var TTL = 15 * 60 * 1000, PAGE = 50, PAGE_CAP = 2000, LIMIT = 3;
@@ -26111,8 +26111,25 @@ processJSON();
         })();
       });
     }
-    function listIds(t, warnings, notes) {
-      var all = {};
+    function listIds(t, warnings, notes, spaceOf) {
+      var all = {}, idRe = new RegExp("^" + t.prefix + "[A-Za-z0-9]{12,15}$");
+      function spacesIn(rv) {   // {id: data space name} for the rows that say which data space they belong to
+        var out = {};
+        (function walk(o, d) {
+          if (!o || typeof o !== "object" || d > 12) return;
+          if (Array.isArray(o)) { o.forEach(function (x) { walk(x, d + 1); }); return; }
+          var id = ""; ["id", "Id"].forEach(function (k) { if (!id && typeof o[k] === "string" && idRe.test(o[k])) id = o[k]; });
+          var f = o.fields;
+          if (id && f && typeof f === "object") {
+            var ds = f.DataSpace, nm = "";
+            if (ds) { var v = ds.value != null ? ds.value : ds; if (v && typeof v === "object") nm = val((v.fields || {}).Name) || val(v.Name); else if (typeof v === "string") nm = v; if (!nm || /^0[A-Za-z0-9]{14,17}$/.test(nm)) nm = val(ds.displayValue); }
+            if (nm && !/^0[A-Za-z0-9]{14,17}$/.test(nm)) out[id] = nm;
+            return;
+          }
+          for (var k in o) walk(o[k], d + 1);
+        })(rv, 0);
+        return out;
+      }
       function page(filter, offset) {
         return env.call(D.items, { filterName: filter, entityName: t.entity, pageSize: PAGE, layoutType: "SEARCH", sortBy: null, getCount: false, enableRowActions: false, offset: offset }).then(function (r) {
           if (r.state !== "SUCCESS") throw new Error(errMsg(r));
@@ -26129,6 +26146,7 @@ processJSON();
           if (r.state !== "SUCCESS") throw new Error(errMsg(r));
           var h = harvest(r.returnValue, t.prefix), fresh = 0;
           Object.keys(h).forEach(function (id) { if (!(id in all)) { all[id] = h[id]; fresh++; } else if (!all[id] && h[id]) all[id] = h[id]; });
+          if (spaceOf) { var sp = spacesIn(r.returnValue); Object.keys(sp).forEach(function (id) { spaceOf[id] = sp[id]; }); }
           var next = keyOf(r.returnValue, "nextPageToken", "string");
           if (n === 0 && notes) { var tot = keyOf(r.returnValue, "count", "number"); if (tot != null) notes.push(t.label + " — list view \"" + filter + "\" reports " + tot + " in total"); }
           if (!next || !fresh || n >= 80) return;
@@ -26136,8 +26154,8 @@ processJSON();
         });
       }
       function listVia(f) {   // standard list API first (honours the list view); the older getItems call only if that fails
-        var base = [t.entity + ".Id"], withName = base.concat([t.entity + ".Name"]);
-        return pageR(f, null, withName, 0).catch(function () { all = {}; return pageR(f, null, base, 0); }).catch(function () { all = {}; return page(f, 0); });
+        var base = [t.entity + ".Id"], withName = base.concat([t.entity + ".Name"]), withSpace = withName.concat([t.entity + ".DataSpace.Name"]);
+        return pageR(f, null, withSpace, 0).catch(function () { all = {}; return pageR(f, null, withName, 0); }).catch(function () { all = {}; return pageR(f, null, base, 0); }).catch(function () { all = {}; return page(f, 0); });
       }
       function viewsOf(rv) {   // every list view the page knows for this object: {apiName,label}
         var out = [];
@@ -26149,28 +26167,34 @@ processJSON();
         })(rv, 0);
         return out;
       }
-      return env.call(D.listInfos, { objectApiName: t.entity, pageSize: 100, q: "" }).then(function (r) { return r.state === "SUCCESS" ? viewsOf(r.returnValue) : []; }, function () { return []; }).then(function (views) {
-        if (notes) notes.push(t.label + " — list views Salesforce offers: " + (views.map(function (v) { return v.apiName; }).join(", ") || "none returned"));
-        var seenF = {}, filters = [];
-        function add(f) { if (f && !seenF[f]) { seenF[f] = 1; filters.push(f); } }
-        views.forEach(function (v) { if (!/recent/i.test(v.apiName + v.label)) add(v.apiName); });   // every named view (All…, mine, etc.) — union covers everything
-        ["All", "__All"].forEach(add);
-        add("__Recent");
-        var merged = {}, fullFrom = [], idx = 0, lastErr = null;
-        function tryNext() {
-          if (idx >= filters.length) return Promise.resolve();
-          var f = filters[idx++]; all = {};
-          return listVia(f).then(function () {
-            var n = Object.keys(all).length;
-            if (n && f !== "__Recent") fullFrom.push(f + ":" + n);
-            if (notes) notes.push(t.label + " — list view \"" + f + "\": " + n + " found");
-            Object.keys(all).forEach(function (id) { if (!(id in merged) || (!merged[id] && all[id])) merged[id] = all[id]; });
-          }, function (e) { lastErr = e; if (notes) notes.push(t.label + " — list view \"" + f + "\": could not be read"); }).then(tryNext);
-        }
-        return tryNext().then(function () {
-          if (!Object.keys(merged).length) { if (lastErr) throw lastErr; return merged; }
-          if (!fullFrom.length) warnings.push(t.label + ": no list view other than RECENT could be read (views seen: " + (views.map(function (v) { return v.apiName; }).join(", ") || "none") + ") — only recently viewed items were listed, so this type is NOT fully covered.");
-          return merged;
+      var merged = {}, fullFrom = [], idx = 0, lastErr = null, queue = [];
+      function tryNext() {
+        if (idx >= queue.length) return Promise.resolve();
+        var f = queue[idx++]; all = {};
+        return listVia(f).then(function () {
+          var n = Object.keys(all).length;
+          if (n && f !== "__Recent") fullFrom.push(f + ":" + n);
+          if (notes) notes.push(t.label + " — list view \"" + f + "\": " + n + " found");
+          Object.keys(all).forEach(function (id) { if (!(id in merged) || (!merged[id] && all[id])) merged[id] = all[id]; });
+        }, function (e) { lastErr = e; if (notes) notes.push(t.label + " — list view \"" + f + "\": could not be read"); }).then(tryNext);
+      }
+      function run(q) { queue = q; idx = 0; return tryNext(); }
+      // 1) the object's own "All …" list view (the one Salesforce's list page shows for ALL its items) — read to the end. 2) only if that fails, discover other views.
+      return run(t.view ? [t.view] : []).then(function () {
+        if (Object.keys(merged).length) return merged;
+        if (t.view) warnings.push(t.label + ": the standard list view \"" + t.view + "\" could not be read here — fell back to discovering other list views.");
+        return env.call(D.listInfos, { objectApiName: t.entity, pageSize: 100, q: "" }).then(function (r) { return r.state === "SUCCESS" ? viewsOf(r.returnValue) : []; }, function () { return []; }).then(function (views) {
+          if (notes) notes.push(t.label + " — list views Salesforce offers: " + (views.map(function (v) { return v.apiName; }).join(", ") || "none returned"));
+          var seenF = {}, filters = [];
+          function add(f) { if (f && f !== t.view && !seenF[f]) { seenF[f] = 1; filters.push(f); } }
+          views.forEach(function (v) { if (!/recent/i.test(v.apiName + v.label)) add(v.apiName); });
+          ["All", "__All"].forEach(add);
+          add("__Recent");
+          return run(filters).then(function () {
+            if (!Object.keys(merged).length) { if (lastErr) throw lastErr; return merged; }
+            if (!fullFrom.length) warnings.push(t.label + ": no list view other than RECENT could be read (views seen: " + (views.map(function (v) { return v.apiName; }).join(", ") || "none") + ") — only recently viewed items were listed, so this type is NOT fully covered.");
+            return merged;
+          });
         });
       });
     }
@@ -26247,26 +26271,36 @@ processJSON();
       var field = String(opts.field || "").trim(), obj = String(opts.object || "").trim();
       var want = (opts.types && opts.types.length ? opts.types : ORDER).filter(function (k) { return TYPES[k]; });
       var stop = opts.isCancelled || function () { return false; }, prog = opts.onProgress || function () {};
-      var results = [], warnings = [], notes = [], stats = {}, segIds = null;
+      var results = [], warnings = [], notes = [], stats = {}, segIds = null, spaceBy = { segment: {}, ir: {}, ci: {}, activation: {}, mapping: {} };
+      function keepSpace(k, ids, quiet) {   // only items of the chosen data space (the "All" list holds every data space); "" = no filter
+        var space = String(opts.dataSpace || "").toLowerCase(), sp = spaceBy[k];
+        if (!space) return ids;
+        var known = ids.filter(function (id) { return sp[id] != null; });
+        if (!known.length) { if (!quiet) notes.push(TYPES[k].label + " — this list does not say which data space each item is in, so ALL items are scanned (no data space filter possible)."); return ids; }
+        var kept = ids.filter(function (id) { return sp[id] == null || String(sp[id]).toLowerCase() === space; });
+        var unknown = ids.filter(function (id) { return sp[id] == null; }).length;
+        if (!quiet) notes.push(TYPES[k].label + " — data space \"" + opts.dataSpace + "\": " + (kept.length - unknown) + " of " + ids.length + " items belong to it" + (unknown ? "; " + unknown + " show no data space and are scanned too" : "") + ".");
+        return kept;
+      }
       if (!field) return Promise.reject(new Error("Enter a field API name."));
       var needSeg = want.indexOf("segment") >= 0 || want.indexOf("activation") >= 0;
       function ensureSegs() {
         if (segIds) return Promise.resolve(segIds);
-        return listIds(TYPES.segment, warnings, notes).then(function (m) { segIds = m; return m; });
+        return listIds(TYPES.segment, warnings, notes, spaceBy.segment).then(function (m) { segIds = m; return m; });
       }
       function runType(k) {
         var t = TYPES[k], st = stats[k] = { listed: 0, read: 0, failed: 0, cached: 0, errors: [] };
         var idsP;
         if (k === "activation") {   // list activations directly (standard list API) AND via each segment's history; union of both
-          var direct = {}, directP = listIds(t, warnings, notes).then(function (m) { direct = m || {}; }, function () {});
+          var direct = {}, directP = listIds(t, warnings, notes, spaceBy.activation).then(function (m) { direct = m || {}; }, function () {});
           idsP = directP.then(ensureSegs).then(function (segs) {
-            var acts = {}, ids = Object.keys(segs);
+            var acts = {}, ids = keepSpace("segment", Object.keys(segs), true);
             prog({ type: k, phase: "finding activations", done: 0, total: ids.length });
             var d = 0, histOk = 0, histBad = 0, histErr = "";
             return pool(ids, function (sid) {
               return env.call(D.actHist, { MarketSegmentActivationsHistoryUiRequest: { marketSegmentId: sid, pageSize: 35, pageToken: null, page: 1 } }).then(function (r) {
                 if (r.state !== "SUCCESS") { histBad++; if (!histErr) histErr = errMsg(r); } else histOk++;
-                if (r.state === "SUCCESS") { var h = harvest(r.returnValue, "85R"); Object.keys(h).forEach(function (a) { if (!acts[a] || !acts[a] && h[a]) acts[a] = h[a]; }); }
+                if (r.state === "SUCCESS") { var h = harvest(r.returnValue, "85R"); Object.keys(h).forEach(function (a) { if (spaceBy.activation[a] == null && spaceBy.segment[sid] != null) spaceBy.activation[a] = spaceBy.segment[sid]; if (!acts[a] || !acts[a] && h[a]) acts[a] = h[a]; }); }
               }).then(function () { prog({ type: k, phase: "finding activations", done: ++d, total: ids.length }); });
             }, stop).then(function () {
               Object.keys(direct).forEach(function (a) { if (!(a in acts) || (!acts[a] && direct[a])) acts[a] = direct[a]; });
@@ -26275,11 +26309,11 @@ processJSON();
             });
           });
         } else if (k === "segment") idsP = ensureSegs();
-        else idsP = listIds(t, warnings, notes);
+        else idsP = listIds(t, warnings, notes, spaceBy[k]);
         return idsP.then(function (idMap) {
-          var ids = Object.keys(idMap); st.listed = ids.length;
+          var ids = keepSpace(k, Object.keys(idMap)); st.listed = ids.length;
           if (!ids.length) { if (k !== "activation") warnings.push(t.label + ": none found to scan (empty list or the list could not be read)."); return; }
-          var ctx = { cached: 0, dataSpace: opts.dataSpace || "default" }, d = 0, aborted = false;
+          var ctx = { cached: 0, dataSpace: opts.dataSpace || opts.mapSpace || "default" }, d = 0, aborted = false;
           return pool(ids, function (id) {
             if (aborted) return;
             return readEntry(t, id, ctx).then(function (entry) {
@@ -26434,10 +26468,11 @@ processJSON();
           dsSel.textContent = "";
           var seen = {}, cur = pick || dIn.value || "default";
           list.concat([{ name: cur }]).forEach(function (d) { if (!d.name || seen[d.name]) return; seen[d.name] = 1; var o = document.createElement("option"); o.value = d.name; o.textContent = d.name + (d.label && d.label !== d.name ? "  (" + d.label + ")" : ""); dsSel.appendChild(o); });
+          var oa = document.createElement("option"); oa.value = "__all__"; oa.textContent = "All data spaces (no filter)"; dsSel.appendChild(oa);
           var ot = document.createElement("option"); ot.value = "__other__"; ot.textContent = "Other… (type the API name)"; dsSel.appendChild(ot);
           dsSel.value = cur; dIn.value = cur; dIn.style.display = "none";
         }
-        dsSel.onchange = function () { if (dsSel.value === "__other__") { dIn.style.display = ""; dIn.value = ""; dIn.focus(); } else { dIn.style.display = "none"; dIn.value = dsSel.value; } };
+        dsSel.onchange = function () { if (dsSel.value === "__all__") { dIn.style.display = "none"; dIn.value = "__all__"; } else if (dsSel.value === "__other__") { dIn.style.display = ""; dIn.value = ""; dIn.focus(); } else { dIn.style.display = "none"; dIn.value = dsSel.value; } };
         dsFill([], dIn.value);
         wuLoadSpaces().then(function (list) { dsFill(list, dIn.value); }, function () {});
         form.appendChild(fIn); form.appendChild(oIn);
@@ -26480,7 +26515,7 @@ processJSON();
         go.onclick = function () {
           var types = wuCore.ORDER.filter(function (k) { return checks[k].checked; });
           _wuCancel = false; go.disabled = true; out.textContent = ""; fill.style.width = "0";
-          wuCore.scan({ field: fIn.value, object: oIn.value, dataSpace: dIn.value.trim() || "default", types: types, isCancelled: function () { return _wuCancel; },
+          wuCore.scan({ field: fIn.value, object: oIn.value, dataSpace: (dIn.value.trim() === "__all__") ? "" : (dIn.value.trim() || "default"), mapSpace: (_auraSniff && _auraSniff.dataSpace) || "default", types: types, isCancelled: function () { return _wuCancel; },
             onProgress: function (p) { status.textContent = wuCore.TYPES[p.type].label + " — " + p.phase + (p.total ? " " + p.done + "/" + p.total : ""); fill.style.width = (p.total ? Math.round(p.done / p.total * 100) : 0) + "%"; } })
             .then(function (res) { _wuLast = res; status.textContent = res.cancelled ? "Cancelled — partial result below." : "Done."; fill.style.width = "100%"; render(res); },
               function (e) { status.textContent = "Error: " + (e && e.message || e); })

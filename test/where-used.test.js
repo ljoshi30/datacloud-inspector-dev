@@ -87,5 +87,24 @@ function mk(over) {
     const off = +(p.listRecordsQuery.pageToken || 0), pg = 50, rows = BIG.slice(off, off + pg);
     return { state: "SUCCESS", returnValue: { count: 120, records: rows.map(id => ({ id, fields: { Name: { value: "seg " + id } } })), nextPageToken: off + pg < 120 ? String(off + pg) : null } }; })).scan({ field: F, types: ["segment"] });
   ok("all 120 segments listed, not just 17", res.stats.segment.listed === 120);
+
+  console.log("\n6. All_* views first + data space filter");
+  { const seen = []; const SP = { [SEG[0]]: "TDI", [SEG[1]]: "Other" };
+    const ov = (d, p) => { if (!/postListRecordsByName/.test(d)) return null; seen.push(p.listViewApiName);
+      if (p.objectApiName !== "MarketSegment") return { state: "SUCCESS", returnValue: { count: 0, records: [], nextPageToken: null } };
+      if (p.listViewApiName !== "All_MarketSegments") return { state: "ERROR", error: [{ message: "bad view" }] };
+      return { state: "SUCCESS", returnValue: { count: 2, nextPageToken: null, records: SEG.map(id => ({ id, fields: { Name: { value: "s" + id }, DataSpace: { value: { fields: { Name: { value: SP[id] } } } } } })) } }; };
+    let e2 = mk(ov), r2 = await core(e2).scan({ field: F, object: O, dataSpace: "TDI", types: ["segment"] });
+    ok("reads All_MarketSegments, never Recent", seen.indexOf("All_MarketSegments") >= 0 && seen.every(v => v === "All_MarketSegments") && e2.calls.indexOf("getListInfosByObjectName") < 0, seen.join());
+    ok("data space filter: only TDI segment read", r2.stats.segment.listed === 1 && r2.stats.segment.read === 1, JSON.stringify(r2.stats.segment));
+    ok("note says 1 of 2 belong to TDI", r2.notes.some(n => /data space "TDI": 1 of 2/.test(n)), r2.notes.join(" | "));
+    r2 = await core(mk(ov)).scan({ field: F, object: O, dataSpace: "", types: ["segment"] });
+    ok("'' (all data spaces) scans both", r2.stats.segment.listed === 2);
+    const ov2 = (d, p) => { if (!/postListRecordsByName/.test(d)) return null; return p.listViewApiName === "All_MarketSegments" ? { state: "SUCCESS", returnValue: { count: 2, nextPageToken: null, records: SEG.map(id => ({ id, fields: { Name: { value: "s" } } })) } } : null; };
+    r2 = await core(mk(ov2)).scan({ field: F, object: O, dataSpace: "TDI", types: ["segment"] });
+    ok("no space info in list → scans ALL and says so", r2.stats.segment.listed === 2 && r2.notes.some(n => /does not say which data space/.test(n)));
+    const ov3 = (d, p) => { if (!/postListRecordsByName/.test(d)) return null; return p.listViewApiName === "All_MarketSegments" ? { state: "ERROR", error: [{ message: "x" }] } : null; };
+    r2 = await core(mk(ov3)).scan({ field: F, object: O, dataSpace: "", types: ["segment"] });
+    ok("All view unreadable → warns and falls back", r2.warnings.some(w => /could not be read here/.test(w)) && r2.stats.segment.listed >= 1, r2.warnings.join(" | ")); }
   console.log("\n" + pass + " passed, " + fail + " failed"); process.exit(fail ? 1 : 0);
 })();
