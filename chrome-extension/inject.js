@@ -25810,7 +25810,7 @@ processJSON();
     // worker writes the doc server-side. Used ONLY after we've LEARNED this org blocks the silent write
     // (so permissive orgs never see a tab). window.open must fire synchronously on the click gesture.
     var PING_ENABLED  = true;      // LIVE — silent Firestore write (no tab). Opt-out + per-feature/day throttle still apply.
-    var PING_VERSION  = "1.2.745"; // replaced per build by build.js (coarse, not identifying)
+    var PING_VERSION  = "1.2.746"; // replaced per build by build.js (coarse, not identifying)
     // Which build is this ping coming from? Public build keeps "public"; the @strip block below
     // overrides it to "dev" ONLY in the full/dev build (strip removes the override for public).
     var PING_BUILD    = "public";
@@ -26220,7 +26220,7 @@ processJSON();
       });
     }
     function readEntry(t, id, ctx) {   // → Promise<entry>; entry = { at, parts:[{tag,tokens}] } or { at, maps:[...] }
-      var key = t.key + ":" + id, c = env.store[key];
+      var key = t.key + ":" + id + (t.key === "mapping" ? "@" + (ctx.spaces || [ctx.dataSpace]).join(",") : ""), c = env.store[key];
       if (c && env.now() - c.at < TTL) { ctx.cached++; return Promise.resolve(c); }
       var p;
       if (t.key === "segment") {
@@ -26261,15 +26261,34 @@ processJSON();
           return { parts: [{ tag: "activation attribute", tokens: tokensOf(r.returnValue) }] };
         });
       } else {
-        p = env.call(D.dse, { recordId: id, dataSpaceName: ctx.dataSpace }).then(function (r) {
-          if (r.state === "SUCCESS") return r;
-          return env.callMany([
-            { descriptor: DM + "checkEditAccess", params: {} }, { descriptor: DM + "getIsAgentMappingEnabled", params: {} },
-            { descriptor: D.dse, params: { recordId: id, dataSpaceName: ctx.dataSpace } }, { descriptor: DM + "getDataLakeObjectIds", params: { dataspaceName: ctx.dataSpace } },
-            { descriptor: DM + "getWarningLevelFieldMappings", params: {} }, { descriptor: DM + "isSingularityDeveloperExperienceEnabled", params: {} },
-            { descriptor: DM + "isFQKOrgValueEnabled", params: {} }
-          ]).then(function (rs) { if (rs[2].state !== "SUCCESS") throw new Error(errMsg(rs[2])); return rs[2]; });
-        }).then(function (r) { return { maps: mappingTriples(r.returnValue) }; });
+        // A stream's mappings are stored PER data space (its DLO maps to DMOs of a given space). Reading only one space can
+        // show "0 mappings" for a stream that is mapped in another — so read every candidate space and merge.
+        var spaces = ctx.spaces && ctx.spaces.length ? ctx.spaces : [ctx.dataSpace];
+        function readIn(sp) {
+          return env.call(D.dse, { recordId: id, dataSpaceName: sp }).then(function (r) {
+            if (r.state === "SUCCESS") return r;
+            return env.callMany([
+              { descriptor: DM + "checkEditAccess", params: {} }, { descriptor: DM + "getIsAgentMappingEnabled", params: {} },
+              { descriptor: D.dse, params: { recordId: id, dataSpaceName: sp } }, { descriptor: DM + "getDataLakeObjectIds", params: { dataspaceName: sp } },
+              { descriptor: DM + "getWarningLevelFieldMappings", params: {} }, { descriptor: DM + "isSingularityDeveloperExperienceEnabled", params: {} },
+              { descriptor: DM + "isFQKOrgValueEnabled", params: {} }
+            ]).then(function (rs) { if (rs[2].state !== "SUCCESS") throw new Error(errMsg(rs[2])); return rs[2]; });
+          }).then(function (r) { return { sp: sp, maps: mappingTriples(r.returnValue) }; });
+        }
+        var okAny = false, firstErr = null, merged = [], seenM = {}, perSpace = {};
+        p = spaces.reduce(function (chain, sp) {
+          return chain.then(function () {
+            return readIn(sp).then(function (r) {
+              okAny = true; perSpace[sp] = r.maps.length;
+              r.maps.forEach(function (m) { var k = [m.se, m.sf, m.te, m.tf].join("|"); if (!seenM[k]) { seenM[k] = 1; merged.push(m); } });
+            }, function (e) { if (!firstErr) firstErr = e; perSpace[sp] = -1; });
+          });
+        }, Promise.resolve()).then(function () {
+          if (!okAny) throw firstErr || new Error("no data space could be read");
+          ctx.perSpace = ctx.perSpace || {};
+          Object.keys(perSpace).forEach(function (sp) { var c = ctx.perSpace[sp] = ctx.perSpace[sp] || { streams: 0, withMaps: 0, failed: 0 }; if (perSpace[sp] < 0) c.failed++; else { c.streams++; if (perSpace[sp] > 0) c.withMaps++; } });
+          return { maps: merged };
+        });
       }
       return p.then(function (e) { e.at = env.now(); env.store[key] = e; return e; });
     }
@@ -26334,7 +26353,8 @@ processJSON();
         return idsP.then(function (idMap) {
           var ids = keepSpace(k, Object.keys(idMap)); st.listed = ids.length;
           if (!ids.length) { if (k !== "activation") warnings.push(t.label + ": none found to scan (empty list or the list could not be read)."); return; }
-          var ctx = { cached: 0, dataSpace: opts.dataSpace || opts.mapSpace || "default" }, d = 0, aborted = false;
+          var ctx = { cached: 0, dataSpace: opts.dataSpace || opts.mapSpace || "default", spaces: (function () { var l = [], seen = {}; function add(x) { x = String(x || "").trim(); if (x && !seen[x.toLowerCase()]) { seen[x.toLowerCase()] = 1; l.push(x); } }
+            add(opts.dataSpace); add(opts.mapSpace); (opts.allSpaces || []).forEach(add); add("default"); return l; })() }, d = 0, aborted = false;
           return pool(ids, function (id) {
             if (aborted) return;
             return readEntry(t, id, ctx).then(function (entry) {
@@ -26346,7 +26366,8 @@ processJSON();
               st.failed++; if (st.errors.length < 5) st.errors.push((idMap[id] ? "“" + idMap[id] + "” " : "") + id + ": " + (e && e.message || e));
               if (st.failed >= 3 && st.read === 0 && !st.aborted) { aborted = true; st.aborted = true; warnings.push(t.label + ": stopped — the first " + st.failed + " reads all failed (" + (e && e.message || e) + "). Result for this type is UNKNOWN, not clean."); }
             }).then(function () { prog({ type: k, phase: "reading", done: ++d, total: ids.length }); });
-          }, function () { return stop() || aborted; }).then(function () { st.cached = ctx.cached; });
+          }, function () { return stop() || aborted; }).then(function () { st.cached = ctx.cached;
+            if (k === "mapping" && ctx.perSpace) notes.push(t.label + " — mappings read in data spaces: " + Object.keys(ctx.perSpace).map(function (sp) { var c = ctx.perSpace[sp]; return sp + " (" + c.withMaps + " of " + c.streams + " streams have mappings" + (c.failed ? ", " + c.failed + " not readable" : "") + ")"; }).join("; ") + "."); });
         }, function (e) { warnings.push(t.label + ": could not list components (" + (e && e.message || e) + "). Result for this type is UNKNOWN, not clean."); st.failed = -1; });
       }
       function nameHits() {   // list rows gave no names → ask the standard record API for just the Name of each hit
@@ -26552,7 +26573,7 @@ processJSON();
         go.onclick = function () {
           var types = wuCore.ORDER.filter(function (k) { return checks[k].checked; });
           _wuCancel = false; go.disabled = true; out.textContent = ""; fill.style.width = "0";
-          wuCore.scan({ field: fIn.value, object: oIn.value, dataSpace: (dIn.value.trim() === "__all__") ? "" : (dIn.value.trim() || "default"), mapSpace: (_auraSniff && _auraSniff.dataSpace) || "default", types: types, isCancelled: function () { return _wuCancel; },
+          wuCore.scan({ field: fIn.value, object: oIn.value, dataSpace: (dIn.value.trim() === "__all__") ? "" : (dIn.value.trim() || "default"), mapSpace: (_auraSniff && _auraSniff.dataSpace) || "default", allSpaces: Array.prototype.map.call(dsSel.options, function (o) { return o.value; }).filter(function (v) { return v && !/^__/.test(v); }), types: types, isCancelled: function () { return _wuCancel; },
             onProgress: function (p) { status.textContent = wuCore.TYPES[p.type].label + " — " + p.phase + (p.total ? " " + p.done + "/" + p.total : ""); fill.style.width = (p.total ? Math.round(p.done / p.total * 100) : 0) + "%"; } })
             .then(function (res) { _wuLast = res; status.textContent = res.cancelled ? "Cancelled — partial result below." : "Done."; fill.style.width = "100%"; render(res); },
               function (e) { status.textContent = "Error: " + (e && e.message || e); })

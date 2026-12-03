@@ -106,5 +106,18 @@ function mk(over) {
     const ov3 = (d, p) => { if (!/postListRecordsByName/.test(d)) return null; return p.listViewApiName === "All_MarketSegments" ? { state: "ERROR", error: [{ message: "x" }] } : null; };
     r2 = await core(mk(ov3)).scan({ field: F, object: O, dataSpace: "", types: ["segment"] });
     ok("All view unreadable → warns and falls back", r2.warnings.some(w => /could not be read here/.test(w)) && r2.stats.segment.listed >= 1, r2.warnings.join(" | ")); }
+
+  console.log("\n8. mappings are read in EVERY candidate data space and merged");
+  { const spacesAsked = [];
+    const ov = (d, p) => { if (!/getDSE/.test(d)) return null; spacesAsked.push(p.dataSpaceName);
+      if (p.recordId !== DS[0]) return { state: "SUCCESS", returnValue: { m: [] } };
+      if (p.dataSpaceName === "TDI") return { state: "SUCCESS", returnValue: { m: [{ source: { entityName: "DLO_x__dll", fieldName: "acct_ml" }, target: { entityName: O, fieldName: F } }] } };
+      if (p.dataSpaceName === "Bad Label") return { state: "ERROR", error: [{ message: "no such space" }] };
+      return { state: "SUCCESS", returnValue: { m: [] } }; };
+    const r8 = await core(mk(ov)).scan({ field: F, object: O, dataSpace: "Bad Label", mapSpace: "default", allSpaces: ["TDI", "default"], types: ["mapping"] });
+    ok("mapping found even though the chosen space name was wrong/empty", r8.results.length === 1 && r8.results[0].id === DS[0], JSON.stringify(r8.results.map(r => r.id)));
+    ok("all candidate spaces were asked", ["Bad Label", "default", "TDI"].every(x => spacesAsked.indexOf(x) >= 0), spacesAsked.join());
+    ok("a space that errors does not fail the stream", r8.stats.mapping.failed === 0 && r8.stats.mapping.read === 2);
+    ok("note shows per-space result", r8.notes.some(n => /TDI \(1 of 2 streams have mappings/.test(n)), r8.notes.join(" | ")); }
   console.log("\n" + pass + " passed, " + fail + " failed"); process.exit(fail ? 1 : 0);
 })();
