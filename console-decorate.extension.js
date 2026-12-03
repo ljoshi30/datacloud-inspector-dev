@@ -26266,11 +26266,16 @@ processJSON();
       function wuReady() {   // the page fires /aura calls constantly; our hook copies the session from the first one. Wait for it instead of failing.
         try { installAuraSniffer(); primeCredsFromAura(); } catch (e) {}
         return new Promise(function (resolve, reject) {
-          var t0 = Date.now();
+          var t0 = Date.now(), nudged = false;
           (function poll() {
+            if (!nudged && Date.now() - t0 > 1500 && !haveCredsOnly()) {   // same harmless nudges the Explorer uses: make the PAGE fire one /aura call so the hook can copy the session
+              nudged = true;
+              try { var sb = document.querySelector("th[aria-sort] button, th button[title*='Sort'], [role='columnheader'] button, lightning-datatable th a, th a[role='button']"); if (sb) { sb.click(); setTimeout(function () { try { sb.click(); } catch (e) {} }, 800); } } catch (e) {}
+              try { var rc = document.querySelector("table input[type='checkbox'], lightning-datatable input[type='checkbox']"); if (rc) { rc.click(); setTimeout(function () { try { rc.click(); } catch (e) {} }, 600); } } catch (e) {}
+            }
             try { primeCredsFromAura(); } catch (e) {}
             if (haveCredsOnly()) { resolve(); return; }
-            if (Date.now() - t0 > 15000) { reject(new Error("Session not connected — click any tab, list or record in Salesforce, then Scan again.")); return; }
+            if (Date.now() - t0 > 15000) { reject(new Error("Session not connected — in Salesforce, sort any column once (or open a list/record), then Scan again.")); return; }
             setTimeout(poll, 300);
           })();
         });
