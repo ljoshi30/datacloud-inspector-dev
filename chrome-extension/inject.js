@@ -25810,7 +25810,7 @@ processJSON();
     // worker writes the doc server-side. Used ONLY after we've LEARNED this org blocks the silent write
     // (so permissive orgs never see a tab). window.open must fire synchronously on the click gesture.
     var PING_ENABLED  = true;      // LIVE — silent Firestore write (no tab). Opt-out + per-feature/day throttle still apply.
-    var PING_VERSION  = "1.2.747"; // replaced per build by build.js (coarse, not identifying)
+    var PING_VERSION  = "1.2.748"; // replaced per build by build.js (coarse, not identifying)
     // Which build is this ping coming from? Public build keeps "public"; the @strip block below
     // overrides it to "dev" ONLY in the full/dev build (strip removes the override for public).
     var PING_BUILD    = "public";
@@ -26048,7 +26048,8 @@ processJSON();
       ci: "serviceComponent://ui.cdp.components.controllers.CalculatedInsightController/ACTION$getCalculatedInsightRecordDetails",
       actHist: "serviceComponent://ui.cdp.components.controllers.MarketSegmentActivationController/ACTION$loadMarketSegmentActivationsHistory",
       actLoad: "serviceComponent://ui.cdp.components.controllers.MarketSegmentActivationController/ACTION$load",
-      dse: "serviceComponent://ui.cdp.components.controllers.datastreams.DataModelingController/ACTION$getDSE"
+      dse: "serviceComponent://ui.cdp.components.controllers.datastreams.DataModelingController/ACTION$getDSE",
+      dmi: "serviceComponent://ui.cdp.components.controllers.datastreams.DataStreamDLOCommonController/ACTION$getDataModelingInfoWithDataSpace"
     };
     var DM = "serviceComponent://ui.cdp.components.controllers.datastreams.DataModelingController/ACTION$";
     var TYPES = {
@@ -26220,7 +26221,7 @@ processJSON();
       });
     }
     function readEntry(t, id, ctx) {   // → Promise<entry>; entry = { at, parts:[{tag,tokens}] } or { at, maps:[...] }
-      var key = t.key + ":" + id + (t.key === "mapping" ? "@" + (ctx.spaces || [ctx.dataSpace]).join(",") : ""), c = env.store[key];
+      var key = t.key + ":" + id + (t.key === "mapping" ? "@v2:" + (ctx.spaces || [ctx.dataSpace]).join(",") : ""), c = env.store[key];
       if (c && env.now() - c.at < TTL) { ctx.cached++; return Promise.resolve(c); }
       var p;
       if (t.key === "segment") {
@@ -26263,7 +26264,15 @@ processJSON();
       } else {
         // A stream's mappings are stored PER data space (its DLO maps to DMOs of a given space). Reading only one space can
         // show "0 mappings" for a stream that is mapped in another — so read every candidate space and merge.
-        var spaces = ctx.spaces && ctx.spaces.length ? ctx.spaces : [ctx.dataSpace];
+        var baseSpaces = ctx.spaces && ctx.spaces.length ? ctx.spaces : [ctx.dataSpace];
+        function ownSpaces(rv) {   // the data space(s) the stream ITSELF reports (the page's own first call) — its real API name, not a label
+          var out = [];
+          (function walk(o, d) { if (!o || typeof o !== "object" || d > 10) return; if (Array.isArray(o)) { o.forEach(function (x) { walk(x, d + 1); }); return; }
+            for (var k in o) { var v = o[k];
+              if (/^data[_ ]?space(name|apiname|developername)?$/i.test(k)) { if (typeof v === "string" && v && !/^0[A-Za-z0-9]{14,17}$/.test(v) && out.indexOf(v) < 0) out.push(v); else if (v && typeof v === "object" && typeof v.name === "string" && out.indexOf(v.name) < 0) out.push(v.name); }
+              else if (v && typeof v === "object") walk(v, d + 1); } })(rv, 0);
+          return out;
+        }
         function readIn(sp) {
           return env.call(D.dse, { recordId: id, dataSpaceName: sp }).then(function (r) {
             if (r.state === "SUCCESS") return r;
@@ -26276,14 +26285,20 @@ processJSON();
           }).then(function (r) { return { sp: sp, maps: mappingTriples(r.returnValue) }; });
         }
         var okAny = false, firstErr = null, merged = [], seenM = {}, perSpace = {};
-        p = spaces.reduce(function (chain, sp) {
+        var spacesP = env.call(D.dmi, { recordId: id }).then(function (r) { return r.state === "SUCCESS" ? ownSpaces(r.returnValue) : []; }, function () { return []; }).then(function (own) {
+          ctx.own = ctx.own || {}; own.forEach(function (x) { ctx.own[x] = (ctx.own[x] || 0) + 1; });
+          var l = own.slice(), lc = {}; l.forEach(function (x) { lc[x.toLowerCase()] = 1; });
+          baseSpaces.forEach(function (x) { if (!lc[x.toLowerCase()]) { lc[x.toLowerCase()] = 1; l.push(x); } });
+          return l;
+        });
+        p = spacesP.then(function (spaces) { return spaces.reduce(function (chain, sp) {
           return chain.then(function () {
             return readIn(sp).then(function (r) {
               okAny = true; perSpace[sp] = r.maps.length;
               r.maps.forEach(function (m) { var k = [m.se, m.sf, m.te, m.tf].join("|"); if (!seenM[k]) { seenM[k] = 1; merged.push(m); } });
             }, function (e) { if (!firstErr) firstErr = e; perSpace[sp] = -1; });
           });
-        }, Promise.resolve()).then(function () {
+        }, Promise.resolve()); }).then(function () {
           if (!okAny) throw firstErr || new Error("no data space could be read");
           ctx.perSpace = ctx.perSpace || {};
           Object.keys(perSpace).forEach(function (sp) { var c = ctx.perSpace[sp] = ctx.perSpace[sp] || { streams: 0, withMaps: 0, failed: 0 }; if (perSpace[sp] < 0) c.failed++; else { c.streams++; if (perSpace[sp] > 0) c.withMaps++; } });
@@ -26371,6 +26386,7 @@ processJSON();
               if (st.failed >= 3 && st.read === 0 && !st.aborted) { aborted = true; st.aborted = true; warnings.push(t.label + ": stopped — the first " + st.failed + " reads all failed (" + (e && e.message || e) + "). Result for this type is UNKNOWN, not clean."); }
             }).then(function () { prog({ type: k, phase: "reading", done: ++d, total: ids.length }); });
           }, function () { return stop() || aborted; }).then(function () { st.cached = ctx.cached;
+            if (k === "mapping") notes.push(t.label + " — data space the streams report for themselves: " + (ctx.own ? Object.keys(ctx.own).map(function (x) { return x + " (" + ctx.own[x] + ")"; }).join(", ") : "none returned") + ".");
             if (k === "mapping") notes.push(t.label + " — " + (ctx.rows || 0) + " field mappings read in total; " + (ctx.near ? "similar (NOT exact) field names seen: " + Object.keys(ctx.near).slice(0, 6).join(", ") : "no similar field name seen") + ".");
             if (k === "mapping" && ctx.perSpace) notes.push(t.label + " — mappings read in data spaces: " + Object.keys(ctx.perSpace).map(function (sp) { var c = ctx.perSpace[sp]; return sp + " (" + c.withMaps + " of " + c.streams + " streams have mappings" + (c.failed ? ", " + c.failed + " not readable" : "") + ")"; }).join("; ") + "."); });
         }, function (e) { warnings.push(t.label + ": could not list components (" + (e && e.message || e) + "). Result for this type is UNKNOWN, not clean."); st.failed = -1; });
