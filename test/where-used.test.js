@@ -76,5 +76,10 @@ function mk(over) {
   console.log("\n6. names resolved for hits when list rows have none");
   res = await core(mk((d, p) => /getItems/.test(d) && !/AllItems|__Recent/.test(p.filterName || "") ? null : /getItems/.test(d) ? { state: "SUCCESS", returnValue: { rows: (p.offset ? [] : IR).map(id => ({ Id: id })) } } : /getRecordWithFields/.test(d) ? { state: "SUCCESS", returnValue: { fields: { Name: { value: "My IR Ruleset" } } } } : null)).scan({ field: F, types: ["ir"] });
   ok("hit shows the real name, not the id", res.results.length > 0 && res.results.every(r => r.name === "My IR Ruleset"));
+  console.log("\n7. server returns fewer rows per page than asked → still lists everything");
+  const MANY = Array.from({ length: 45 }, (_, i) => "1ir" + String(i).padStart(12, "A"));
+  res = await core(mk((d, p) => /getItems/.test(d) && /AllItems/.test(p.filterName) ? { state: "SUCCESS", returnValue: { rows: MANY.slice(p.offset, p.offset + 20).map(id => ({ Id: id, Name: "n" + id })) } } : null)).scan({ field: F, types: ["ir"] });
+  ok("all 45 listed despite 20-per-page", res.stats.ir.listed >= 45);
+  ok("per-view counts are reported", (res.notes || []).some(n => /AllItems.*45/.test(n)));
   console.log("\n" + pass + " passed, " + fail + " failed"); process.exit(fail ? 1 : 0);
 })();

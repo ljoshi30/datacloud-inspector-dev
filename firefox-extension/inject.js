@@ -25786,7 +25786,7 @@ processJSON();
     // worker writes the doc server-side. Used ONLY after we've LEARNED this org blocks the silent write
     // (so permissive orgs never see a tab). window.open must fire synchronously on the click gesture.
     var PING_ENABLED  = true;      // LIVE — silent Firestore write (no tab). Opt-out + per-feature/day throttle still apply.
-    var PING_VERSION  = "1.2.734"; // replaced per build by build.js (coarse, not identifying)
+    var PING_VERSION  = "1.2.735"; // replaced per build by build.js (coarse, not identifying)
     // Which build is this ping coming from? Public build keeps "public"; the @strip block below
     // overrides it to "dev" ONLY in the full/dev build (strip removes the override for public).
     var PING_BUILD    = "public";
@@ -26107,15 +26107,15 @@ processJSON();
         })();
       });
     }
-    function listIds(t, warnings) {
+    function listIds(t, warnings, notes) {
       var all = {};
       function page(filter, offset) {
         return env.call(D.items, { filterName: filter, entityName: t.entity, pageSize: PAGE, layoutType: "SEARCH", sortBy: null, getCount: false, enableRowActions: false, offset: offset }).then(function (r) {
           if (r.state !== "SUCCESS") throw new Error(errMsg(r));
           var h = harvest(r.returnValue, t.prefix), fresh = 0, n = Object.keys(h).length;
           Object.keys(h).forEach(function (id) { if (!(id in all)) { all[id] = h[id]; fresh++; } else if (!all[id] && h[id]) all[id] = h[id]; });
-          if (!fresh || n < PAGE || offset + PAGE >= PAGE_CAP) return;
-          return page(filter, offset + PAGE);
+          if (!fresh || !n || offset + n >= PAGE_CAP) return;   // keep going until a page adds nothing new — the server may return fewer rows per page than we ask for
+          return page(filter, offset + n);
         });
       }
       function viewsOf(rv) {   // every list view the page knows for this object: {apiName,label}
@@ -26141,8 +26141,9 @@ processJSON();
           return page(f, 0).then(function () {
             var n = Object.keys(all).length;
             if (n && f !== "__Recent") fullFrom.push(f + ":" + n);
+            if (notes) notes.push(t.label + " — list view \"" + f + "\": " + n + " found");
             Object.keys(all).forEach(function (id) { if (!(id in merged) || (!merged[id] && all[id])) merged[id] = all[id]; });
-          }, function (e) { lastErr = e; }).then(tryNext);
+          }, function (e) { lastErr = e; if (notes) notes.push(t.label + " — list view \"" + f + "\": could not be read"); }).then(tryNext);
         }
         return tryNext().then(function () {
           if (!Object.keys(merged).length) { if (lastErr) throw lastErr; return merged; }
@@ -26224,12 +26225,12 @@ processJSON();
       var field = String(opts.field || "").trim(), obj = String(opts.object || "").trim();
       var want = (opts.types && opts.types.length ? opts.types : ORDER).filter(function (k) { return TYPES[k]; });
       var stop = opts.isCancelled || function () { return false; }, prog = opts.onProgress || function () {};
-      var results = [], warnings = [], stats = {}, segIds = null;
+      var results = [], warnings = [], notes = [], stats = {}, segIds = null;
       if (!field) return Promise.reject(new Error("Enter a field API name."));
       var needSeg = want.indexOf("segment") >= 0 || want.indexOf("activation") >= 0;
       function ensureSegs() {
         if (segIds) return Promise.resolve(segIds);
-        return listIds(TYPES.segment, warnings).then(function (m) { segIds = m; return m; });
+        return listIds(TYPES.segment, warnings, notes).then(function (m) { segIds = m; return m; });
       }
       function runType(k) {
         var t = TYPES[k], st = stats[k] = { listed: 0, read: 0, failed: 0, cached: 0, errors: [] };
@@ -26250,7 +26251,7 @@ processJSON();
             });
           });
         } else if (k === "segment") idsP = ensureSegs();
-        else idsP = listIds(t, warnings);
+        else idsP = listIds(t, warnings, notes);
         return idsP.then(function (idMap) {
           var ids = Object.keys(idMap); st.listed = ids.length;
           if (!ids.length) { if (k !== "activation") warnings.push(t.label + ": none found to scan (empty list or the list could not be read)."); return; }
@@ -26287,7 +26288,7 @@ processJSON();
           else if (!st.aborted) warnings.push(TYPES[k].label + ": all " + st.failed + " reads failed (" + (st.errors[0] || "") + "). Result for this type is UNKNOWN, not clean."); });
         return nameHits().catch(function () {}).then(function () {
         results.sort(function (a, b) { return ORDER.indexOf(a.type) - ORDER.indexOf(b.type) || String(a.name).localeCompare(String(b.name)); });
-        return { field: field, object: obj, results: results, warnings: warnings, stats: stats, cancelled: !!stop() };
+        return { field: field, object: obj, results: results, warnings: warnings, notes: notes, stats: stats, cancelled: !!stop() };
         });
       });
     }
@@ -26388,6 +26389,7 @@ processJSON();
           out.appendChild(el("div", "font-weight:700;margin:6px 0;color:" + ({ found: "#f87171", unknown: "#fbbf24", clean: "#4ade80" })[vd.level] + ";", vd.text));
           out.appendChild(el("div", "color:#94a3b8;font-size:11px;margin-bottom:8px;", "Coverage — " + cov));
           res.warnings.forEach(function (w) { out.appendChild(el("div", "color:#fbbf24;font-size:12px;margin:2px 0;", "⚠ " + w)); });
+          (res.notes || []).forEach(function (w) { out.appendChild(el("div", "color:#94a3b8;font-size:11px;margin:1px 0;", "ℹ " + w)); });
           var lastT = "";
           res.results.forEach(function (r) {
             if (r.typeLabel !== lastT) { lastT = r.typeLabel; out.appendChild(el("div", "margin:10px 0 4px;color:#7dd3fc;font-weight:700;", r.typeLabel + " (" + counts[r.type] + ")")); }
