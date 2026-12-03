@@ -26390,7 +26390,7 @@ processJSON();
                 entry.maps.forEach(function (m) { [m.sf, m.tf].forEach(function (nm) { var l = String(nm || "").toLowerCase(); if (l && l !== field.toLowerCase() && core.length >= 5 && (l.indexOf(core) >= 0 || (l.length >= 5 && core.indexOf(l.replace(/__c$/, "")) >= 0))) { ctx.near = ctx.near || {}; ctx.near[nm] = (ctx.near[nm] || 0) + 1; } }); }); }
               var hits = hitsOf(t, entry, field, obj);
               if (entry.partial) st.errors.push(id + ": only part of the definition was readable");
-              if (hits.length) results.push({ type: k, typeLabel: t.label, id: id, name: idMap[id] || id, details: hits, url: "/lightning/r/" + t.entity + "/" + id + "/view" });
+              if (hits.length) results.push({ type: k, typeLabel: t.label, id: id, name: idMap[id] || id, details: hits, possible: !!obj && hits.every(function (h) { return /object not shown in this definition/.test(h); }), url: "/lightning/r/" + t.entity + "/" + id + "/view" });
             }, function (e) {
               st.failed++; if (st.errors.length < 5) st.errors.push((idMap[id] ? "“" + idMap[id] + "” " : "") + id + ": " + (e && e.message || e));
               if (st.failed >= 3 && st.read === 0 && !st.aborted) { aborted = true; st.aborted = true; warnings.push(t.label + ": stopped — the first " + st.failed + " reads all failed (" + (e && e.message || e) + "). Result for this type is UNKNOWN, not clean."); }
@@ -26425,7 +26425,9 @@ processJSON();
     }
     function verdict(res) {   // never "clean" unless something was actually read and nothing was left unchecked
       var read = 0; Object.keys(res.stats).forEach(function (k) { read += res.stats[k].read || 0; });
-      if (res.results.length) return { level: "found", text: res.results.length + " place" + (res.results.length === 1 ? "" : "s") + " use " + res.field + (res.warnings.length ? " (some parts were NOT checked — see warnings)" : "") };
+      var conf = res.results.filter(function (r) { return !r.possible; }).length, poss = res.results.length - conf;
+      if (!conf && poss) return { level: "unknown", text: "No confirmed use of " + res.field + " on " + res.object + ", but " + poss + " place" + (poss === 1 ? "" : "s") + " use that field name and do not show their object (possible, not confirmed)" + (res.warnings.length ? " — some parts were NOT checked" : "") };
+      if (conf) return { level: "found", text: conf + " place" + (res.results.length === 1 ? "" : "s") + " use " + res.field + (poss ? " (+" + poss + " possible, object not shown)" : "") + (res.warnings.length ? " (some parts were NOT checked — see warnings)" : "") };
       if (!read) return { level: "unknown", text: "NOT CHECKED — nothing could be read, so this does NOT mean " + res.field + " is unused" };
       if (res.warnings.length) return { level: "unknown", text: "Not found in what could be read, but some parts were NOT checked (see warnings) — not a safe-to-delete answer" };
       return { level: "clean", text: "No place found that uses " + res.field + " — all " + read + " components read" };
@@ -26594,15 +26596,21 @@ processJSON();
           det.appendChild(sm);
           (res.notes || []).forEach(function (w) { det.appendChild(el("div", "color:#94a3b8;font-size:11px;margin:1px 0 1px 12px;", "ℹ " + w)); });
           out.appendChild(det);
-          var lastT = "";
-          res.results.forEach(function (r) {
-            if (r.typeLabel !== lastT) { lastT = r.typeLabel; out.appendChild(el("div", "margin:10px 0 4px;color:#7dd3fc;font-weight:700;", r.typeLabel + " (" + counts[r.type] + ")")); }
+          var lastT = "", conf = res.results.filter(function (r) { return !r.possible; }), poss = res.results.filter(function (r) { return r.possible; });
+          function drawRows(list, host) { list.forEach(function (r) {
+            if (r.typeLabel !== lastT) { lastT = r.typeLabel; var cnt = list.filter(function (x) { return x.type === r.type; }).length; host.appendChild(el("div", "margin:10px 0 4px;color:#7dd3fc;font-weight:700;", r.typeLabel + " (" + cnt + ")")); }
             var row = el("div", "padding:6px 8px;background:#111c33;border-radius:6px;margin-bottom:4px;");
             var a = el("a", "color:#e2e8f0;font-weight:600;text-decoration:underline;", r.name); a.href = r.url; a.target = "_blank"; a.rel = "noopener";
             row.appendChild(a); if (r.name !== r.id) row.appendChild(el("span", "color:#64748b;margin-left:8px;font-size:11px;", r.id));
             r.details.forEach(function (d) { row.appendChild(el("div", "color:#cbd5e1;font-size:12px;", d)); });
-            out.appendChild(row);
-          });
+            host.appendChild(row);
+          }); }
+          drawRows(conf, out);
+          if (poss.length) {
+            var pd = document.createElement("details"); pd.style.cssText = "margin:12px 0 4px;";
+            pd.appendChild(el("summary", "cursor:pointer;color:#fbbf24;font-size:12px;font-weight:600;", "Possible — same field name, object not shown (" + poss.length + ")"));
+            lastT = ""; drawRows(poss, pd); out.appendChild(pd);
+          }
         }
         go.onclick = function () {
           var types = wuCore.ORDER.filter(function (k) { return checks[k].checked; });

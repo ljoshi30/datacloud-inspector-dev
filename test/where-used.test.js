@@ -68,6 +68,17 @@ function mk(over) {
   ok("read all, no warning → clean", vd({ field: "X", results: [], warnings: [], stats: { ci: { read: 3 } } }).level === "clean");
   ok("hits → found", vd({ field: "X", results: [{}], warnings: [], stats: { ci: { read: 3 } } }).level === "found");
 
+  console.log("\n4c. same field name on a DIFFERENT object is only POSSIBLE, never confirmed");
+  { const rO = await core(mk()).scan({ field: F, object: O, dataSpace: "default", types: ["segment", "ir", "ci", "activation"] });
+    const rX = await core(mk()).scan({ field: F, object: "Some_Other__dlm", dataSpace: "default", types: ["segment", "ir", "ci", "activation"] });
+    const rN = await core(mk()).scan({ field: F, object: "", dataSpace: "default", types: ["segment", "ir", "ci", "activation"] });
+    ok("no object given: nothing is marked possible", rN.results.length > 0 && rN.results.every(r => !r.possible));
+    ok("other object: every definition-based hit is marked possible", rX.results.length > 0 && rX.results.every(r => r.possible === true), JSON.stringify(rX.results.map(r => [r.type, r.possible])));
+    ok("other object: verdict is NOT a confirmed find", core(mk()).verdict(rX).level === "unknown" && /possible/.test(core(mk()).verdict(rX).text), core(mk()).verdict(rX).text);
+    ok("right object: results keep their confirmed/possible split consistently", rO.results.every(r => r.possible === r.details.every(d => /object not shown/.test(d))));
+    const rM = await core(mk()).scan({ field: F, object: "Some_Other__dlm", dataSpace: "default", types: ["mapping"] });
+    ok("mapping with another object: strict, no hits at all", rM.results.length === 0); }
+
   console.log("\n5. cancel + recent-only warning");
   let k = 0; res = await core(mk()).scan({ field: F, dataSpace: "default", isCancelled: () => ++k > 6 });
   ok("cancel returns a partial result flagged cancelled", res.cancelled === true);
