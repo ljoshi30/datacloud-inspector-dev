@@ -26781,7 +26781,8 @@ processJSON();
         wuPillRemove();
         _wuPanel = null;
       }
-      window.__dcWhereUsed = { open: wuOpen, core: wuCore, cache: _wuStore, close: wuClose };
+      window.__dcWhereUsed = { open: wuOpen, core: wuCore, cache: _wuStore, close: wuClose,
+        call: function (d, p) { return wuPost([{ descriptor: d, params: p }]).then(function (r) { return r[0]; }); } };   // read-only helper used by probe-tool/validate-field-deps.js
       // Field Dependencies is launched ONLY from the inspector menu on a single DMO's detail page (next to Export Fields / Field origin) — no separate button.
       /* WU-PAGE-BEGIN */
       function wuDmoFromUrl(h) { var m = /[?&#]c__objectApiName=([^&#]+)/i.exec(String(h || "")); try { return m ? decodeURIComponent(m[1]) : ""; } catch (e) { return m ? m[1] : ""; } }

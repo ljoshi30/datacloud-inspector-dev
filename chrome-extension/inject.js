@@ -25821,7 +25821,7 @@ processJSON();
     // worker writes the doc server-side. Used ONLY after we've LEARNED this org blocks the silent write
     // (so permissive orgs never see a tab). window.open must fire synchronously on the click gesture.
     var PING_ENABLED  = true;      // LIVE — silent Firestore write (no tab). Opt-out + per-feature/day throttle still apply.
-    var PING_VERSION  = "1.2.758"; // replaced per build by build.js (coarse, not identifying)
+    var PING_VERSION  = "1.2.759"; // replaced per build by build.js (coarse, not identifying)
     // Which build is this ping coming from? Public build keeps "public"; the @strip block below
     // overrides it to "dev" ONLY in the full/dev build (strip removes the override for public).
     var PING_BUILD    = "public";
@@ -26781,7 +26781,8 @@ processJSON();
         wuPillRemove();
         _wuPanel = null;
       }
-      window.__dcWhereUsed = { open: wuOpen, core: wuCore, cache: _wuStore, close: wuClose };
+      window.__dcWhereUsed = { open: wuOpen, core: wuCore, cache: _wuStore, close: wuClose,
+        call: function (d, p) { return wuPost([{ descriptor: d, params: p }]).then(function (r) { return r[0]; }); } };   // read-only helper used by probe-tool/validate-field-deps.js
       // Field Dependencies is launched ONLY from the inspector menu on a single DMO's detail page (next to Export Fields / Field origin) — no separate button.
       /* WU-PAGE-BEGIN */
       function wuDmoFromUrl(h) { var m = /[?&#]c__objectApiName=([^&#]+)/i.exec(String(h || "")); try { return m ? decodeURIComponent(m[1]) : ""; } catch (e) { return m ? m[1] : ""; } }

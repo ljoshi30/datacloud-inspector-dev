@@ -129,6 +129,14 @@ function act(a) {
     await ev("document.getElementById(\"dc-wu-panel\").dispatchEvent(new KeyboardEvent(\"keydown\",{key:\"Escape\",bubbles:true}))"); await sleep(80);
     ok("Esc minimizes (results kept)", await ev("document.getElementById(\"dc-wu-panel\").style.display===\"none\" && !!document.getElementById(\"dc-wu-pill\")"));
     await ev("document.getElementById(\"dc-wu-pill\").click()"); await sleep(80);
+    // ---- the user-run validator (probe-tool/validate-field-deps.js) runs end to end against the same page
+    { const vs = fs.readFileSync(require("path").join(__dirname, "..", "probe-tool", "validate-field-deps.js"), "utf8").replace("var FIELD = \"Email__c\"", "var FIELD = \"" + F + "\"").replace("var OBJECT = \"\"", "var OBJECT = \"Obj__dlm\"");
+      await ev("window.__dcValidation = null"); const rv = await ev(vs); await sleep(300);
+      const rp = JSON.parse(await ev("JSON.stringify(window.__dcValidation||null)"));
+      ok("validator runs and produces a report", !!rp && !!rp.types && Object.keys(rp.types).length === 5, rv && String(rv).slice(0, 200));
+      ok("validator: independent pass finds nothing the tool missed", rp && rp.missed.length === 0, JSON.stringify(rp && rp.missed));
+      ok("validator: tool has nothing extra vs the independent whole-word match", rp && rp.extra.length === 0, JSON.stringify(rp && rp.extra));
+      console.log("   validator summary:", JSON.stringify(rp && rp.types).slice(0, 500)); }
     // ---- accidental close: × only minimizes; results survive; re-open and page change keep them
     const grpBefore = await ev("document.querySelectorAll(\"#dc-wu-panel details.dc-wu-grp\").length");
     await ev("[...document.querySelectorAll(\"#dc-wu-panel button\")].find(b=>b.textContent===\"×\").click()"); await sleep(150);
