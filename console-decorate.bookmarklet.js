@@ -26657,7 +26657,7 @@ processJSON();
         var go = btn("Scan", true, "Start the scan. It only READS definitions through Salesforce's own page calls; nothing is changed in your org."),
           cancel = btn("Cancel", false, "Stop the scan that is running. What was already found stays on screen and is marked as partial."),
           copy = btn("Copy results", false, "Copy the results as tab-separated text (Type, Name, Id, Where used) to paste into a sheet."),
-          csv = btn("Download CSV", false, "Save the results as a CSV file you can open in Excel."),
+          csv = btn("Download Excel", false, "Save the results as an Excel (.xlsx) file: bold header, wrapped text, columns sized to fit, plus a Summary sheet with the verdict and anything not fully checked."),
           clr = btn("Clear cache", false, "Forget the definitions read earlier in this session, so the next scan reads everything fresh. Use it after you change something in the org.");
         [go, cancel, copy, csv, clr].forEach(function (b) { brow.appendChild(b); });
         function syncBtns() { cancel.disabled = !_wuRunning; copy.disabled = csv.disabled = !_wuLast || !_wuLast.results.length; [cancel, copy, csv].forEach(function (b) { b.style.opacity = b.disabled ? ".4" : "1"; b.style.cursor = b.disabled ? "default" : "pointer"; }); go.style.opacity = go.disabled ? ".6" : "1"; } form.appendChild(brow); box.appendChild(form);
@@ -26676,15 +26676,26 @@ processJSON();
         ov.__set = function (f, o) { if (f) fIn.value = f; if (o) oIn.value = o; };
         _wuPanel = ov;
         cancel.onclick = function () { if (_wuRunning) { _wuCancel = true; status.textContent = "Cancelling…"; } };
-        function dlCsv() {
+        function dlXlsx() {   // a real Excel file: bold dark header, wrapped text, auto-fitted column widths, a Summary sheet
           if (!_wuLast) return;
-          var q = function (v) { return '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"'; };
-          var rows = [["Type", "Name", "Id", "Data space", "Confidence", "Where used"]].concat(_wuLast.results.map(function (r) { return [r.typeLabel, r.name, r.id, r.space || "", r.possible ? "possible" : "confirmed", r.details.join(" | ")]; }));
-          var blob = new Blob(["\ufeff" + rows.map(function (r) { return r.map(q).join(","); }).join("\r\n")], { type: "text/csv" });
-          var a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "field-dependencies-" + _wuLast.field + ".csv"; document.body.appendChild(a); a.click(); setTimeout(function () { try { a.remove(); URL.revokeObjectURL(a.href); } catch (e) {} }, 500);
-          status.textContent = "Saved " + _wuLast.results.length + " rows as CSV.";
+          try {
+            var r0 = _wuLast, vd = wuCore.verdict(r0);
+            var head = ["Type", "Name", "Id", "Data space", "Confidence", "Where used", "Link"];
+            var rows = [head].concat(r0.results.map(function (r) { return [r.typeLabel, String(r.name), r.id, r.space || "", r.possible ? "Possible (object not shown)" : "Confirmed", r.details.join("\n"), location.origin + r.url]; }));
+            var widths = head.map(function (h, ci) { var w = h.length; rows.forEach(function (row) { String(row[ci] == null ? "" : row[ci]).split("\n").forEach(function (ln) { w = Math.max(w, ln.length); }); }); return Math.min(Math.max(w + 3, 10), ci === 5 ? 70 : 50); });
+            var wrapBody = function (ri, ci) { return ri === 1 ? 3 : 2; };   // style 3 = bold white on dark blue, 2 = wrapped text
+            var sum = [["Field Dependencies — summary", ""], ["Field", r0.field], ["Object", r0.object || "(not given)"], ["Result", vd.text], ["Confirmed places", String(r0.results.filter(function (r) { return !r.possible; }).length)], ["Possible places", String(r0.results.filter(function (r) { return r.possible; }).length)], ["Exported", new Date().toLocaleString()], ["Scan was complete", (r0.cancelled || r0.warnings.length) ? "NO — see 'Not fully checked' below" : "Yes"], ["", ""], ["Not fully checked", ""]]
+              .concat((r0.warnings.length ? r0.warnings : ["(nothing)"]).map(function (w) { return ["", w]; })).concat([["", ""], ["What was scanned", ""]]).concat(wuCore.ORDER.filter(function (k) { return r0.stats[k]; }).map(function (k) { var st = r0.stats[k]; return [wuCore.TYPES[k].label, "read " + st.read + " of " + st.listed + (st.failed > 0 ? ", " + st.failed + " failed" : "")]; }));
+            var sumW = [Math.max.apply(null, sum.map(function (x) { return x[0].length; })) + 3, Math.min(110, Math.max.apply(null, sum.map(function (x) { return String(x[1]).length; })) + 3)];
+            var sumStyle = function (ri, ci) { if (ri === 1) return 3; if (ci === 0 && sum[ri - 1] && (sum[ri - 1][0] || "") && ri > 1) return 1; return ci === 1 ? 2 : null; };
+            var buf = buildXlsx([{ name: "Where used", rows: rows, headerRow: 1, cols: widths, styleFor: wrapBody }, { name: "Summary", rows: sum, headerRow: 1, cols: sumW, styleFor: sumStyle }], {});
+            var b = new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), a = document.createElement("a");
+            a.href = URL.createObjectURL(b); a.download = "field-dependencies-" + r0.field + ".xlsx"; document.body.appendChild(a); a.click();
+            setTimeout(function () { try { a.remove(); URL.revokeObjectURL(a.href); } catch (e) {} }, 800);
+            status.textContent = "Saved " + r0.results.length + " rows as Excel (.xlsx).";
+          } catch (e) { status.textContent = "Excel export failed: " + (e && e.message || e); }
         }
-        csv.onclick = dlCsv; syncBtns();
+        csv.onclick = dlXlsx; syncBtns();
         clr.onclick = function () { Object.keys(_wuStore).forEach(function (k) { delete _wuStore[k]; }); status.textContent = "Cache cleared."; };
         copy.onclick = function () { if (_wuLast) { try { navigator.clipboard.writeText(wuToTsv(_wuLast)); status.textContent = "Copied " + _wuLast.results.length + " rows."; } catch (e) {} } };
         function render(res) {

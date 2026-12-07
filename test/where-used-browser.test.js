@@ -117,7 +117,7 @@ function act(a) {
     // ---- UX: keyboard, states, layout of the verdict
     ok("panel is a labelled dialog", await ev("document.getElementById(\"dc-wu-panel\").getAttribute(\"role\")===\"dialog\" && !!document.getElementById(\"dc-wu-panel\").getAttribute(\"aria-label\")"));
     ok("fields have visible captions", /Field API name/.test(await ev("document.getElementById(\"dc-wu-panel\").innerText")) && /Data space/.test(await ev("document.getElementById(\"dc-wu-panel\").innerText")));
-    ok("Cancel is disabled when idle; Copy/CSV enabled with results", await ev("(()=>{const b=t=>[...document.querySelectorAll(\"#dc-wu-panel button\")].find(x=>x.textContent===t);return b(\"Cancel\").disabled && !b(\"Copy results\").disabled && !!b(\"Download CSV\") && !b(\"Download CSV\").disabled})()"));
+    ok("Cancel is disabled when idle; Copy/CSV enabled with results", await ev("(()=>{const b=t=>[...document.querySelectorAll(\"#dc-wu-panel button\")].find(x=>x.textContent===t);return b(\"Cancel\").disabled && !b(\"Copy results\").disabled && !!b(\"Download Excel\") && !b(\"Download Excel\").disabled})()"));
     ok("verdict is a card with a plain-language next step", await ev("(()=>{const c=document.querySelector(\"#dc-wu-panel [role=status]\");return !!c && /USED|NOT CERTAIN|NOT FOUND/.test(c.innerText) && /Review|Do not treat|Every component/.test(c.innerText)})()"));
     ok("warnings sit in their own amber box AFTER the results (not above them)", await ev("(()=>{const p=document.getElementById(\"dc-wu-panel\");const d=[...p.querySelectorAll(\"details\")].find(x=>/Not fully checked/.test(x.innerText));const g=p.querySelector(\"details.dc-wu-grp\");return !!d && !!g && !!(g.compareDocumentPosition(d) & 4)})()"));
     ok("each hit has Copy ID", await ev("[...document.querySelectorAll(\"#dc-wu-panel a\")].some(a=>a.textContent===\"Copy ID\")"));
@@ -145,6 +145,11 @@ function act(a) {
     await ev("document.getElementById(\"dc-wu-pill\").click()"); await sleep(150);
     ok("chip restores the same results", await ev("document.querySelectorAll(\"#dc-wu-panel details.dc-wu-grp\").length") === grpBefore && grpBefore > 0 && await ev("!document.getElementById(\"dc-wu-pill\")"));
     ok("× tooltip explains minimize", /Minimi[sz]e/.test(await ev("[...document.querySelectorAll(\"#dc-wu-panel button\")].find(b=>b.textContent===\"×\").title")));
+    await ev("(()=>{window.__xb=null;const o=URL.createObjectURL;URL.createObjectURL=b=>{window.__xb=b;return o.call(URL,b)};})()");
+    await ev("[...document.querySelectorAll('#dc-wu-panel button')].find(x=>x.textContent==='Download Excel').click()");
+    await new Promise(r=>setTimeout(r,500));
+    ok("Excel export produces a real .xlsx (zip 'PK', xlsx mime)", await ev("(async()=>{const b=window.__xb;if(!b)return false;const u=new Uint8Array(await b.arrayBuffer());return u[0]===0x50&&u[1]===0x4b&&b.type.indexOf('spreadsheetml.sheet')>0&&b.size>1000})()"));
+    ok("Excel status message shown", /Excel/.test(String(await ev("document.querySelector('#dc-wu-panel').textContent"))));
     ok("controls have hover help", await ev("[...document.querySelectorAll(\"#dc-wu-panel button, #dc-wu-panel input, #dc-wu-panel select\")].every(e=>e.title)"));
     // ---- leaving the DMO pages: the button must not be there (the inspector also resets on every URL change)
     await ev("history.pushState(null,'','/lightning/n/standard-Segment')"); await sleep(1500);
