@@ -112,6 +112,15 @@ function act(a) {
     const r1 = JSON.parse(await ev("JSON.stringify(document.getElementById('dc-wu-panel').getBoundingClientRect())"));
     ok("dragging the title bar moves the panel", Math.abs((r1.left - r0.left) - 60) < 3 && Math.abs((r1.top - r0.top) - 60) < 3, JSON.stringify([r0.left, r0.top, r1.left, r1.top]));
     ok("panel is resizable", await ev("getComputedStyle(document.getElementById('dc-wu-panel')).resize")==="both");
+    // ---- accidental close: × only minimizes; results survive; re-open and page change keep them
+    const grpBefore = await ev("document.querySelectorAll(\"#dc-wu-panel details.dc-wu-grp\").length");
+    await ev("[...document.querySelectorAll(\"#dc-wu-panel button\")].find(b=>b.textContent===\"×\").click()"); await sleep(150);
+    ok("× minimizes (panel hidden, not removed)", await ev("(()=>{const p=document.getElementById(\"dc-wu-panel\");return !!p && p.style.display===\"none\";})()"));
+    ok("a restore chip appears", await ev("!!document.getElementById(\"dc-wu-pill\")"));
+    await ev("document.getElementById(\"dc-wu-pill\").click()"); await sleep(150);
+    ok("chip restores the same results", await ev("document.querySelectorAll(\"#dc-wu-panel details.dc-wu-grp\").length") === grpBefore && grpBefore > 0 && await ev("!document.getElementById(\"dc-wu-pill\")"));
+    ok("× tooltip explains minimize", /Minimi[sz]e/.test(await ev("[...document.querySelectorAll(\"#dc-wu-panel button\")].find(b=>b.textContent===\"×\").title")));
+    ok("controls have hover help", await ev("[...document.querySelectorAll(\"#dc-wu-panel button, #dc-wu-panel input, #dc-wu-panel select\")].every(e=>e.title)"));
     // ---- leaving the DMO pages: the button must not be there (the inspector also resets on every URL change)
     await ev("history.pushState(null,'','/lightning/n/standard-Segment')"); await sleep(1500);
     ok("leaving the DMO page removes the Field Dependencies row and panel", await ev("!document.getElementById('dc-field-deps-row') && !document.getElementById('dc-wu-panel')"));

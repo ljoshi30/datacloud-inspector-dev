@@ -147,6 +147,15 @@ function mk(over) {
     const r10 = await core(mk(ov)).scan({ field: F, object: O, dataSpace: "TD Insurance", mapSpace: "default", allSpaces: ["TD Insurance", "default", "TDCT"], types: ["mapping"] });
     ok("data space API name comes from the stream itself (TDI never in the dropdown)", r10.results.length === 1 && r10.results[0].id === DS[0], JSON.stringify(r10.results.map(r => r.id)));
     ok("note shows what the streams reported", r10.notes.some(n => /report for themselves: TDI \(2\)/.test(n)), r10.notes.join(" | ")); }
+  console.log("\n10. data space is NEVER guessed: only what the org / the stream reports is ever asked for");
+  { const asked = []; const ov = (d, p) => { if (/getDataModelingInfoWithDataSpace/.test(d)) return { state: "SUCCESS", returnValue: { info: {} } };
+      if (!/getDSE/.test(d)) return null; asked.push(p.dataSpaceName); return { state: "SUCCESS", returnValue: { m: [] } }; };
+    const rg = await core(mk(ov)).scan({ field: F, object: O, dataSpace: "", types: ["mapping"] });
+    ok("nothing known about a data space: 'default' is NOT invented", asked.indexOf("default") < 0 && asked.every(x => x === undefined || x === ""), JSON.stringify(asked.slice(0, 5)));
+    ok("and it says so instead of reporting a clean result", rg.warnings.length > 0 || rg.stats.mapping.read === 0 || rg.stats.mapping.failed > 0, JSON.stringify([rg.warnings, rg.stats.mapping]));
+    asked.length = 0;
+    await core(mk(ov)).scan({ field: F, object: O, dataSpace: "", allSpaces: ["Org_Space_A"], types: ["mapping"] });
+    ok("a name the org reports (dropdown) is asked as given", asked.length > 0 && asked.every(x => x === "Org_Space_A"), JSON.stringify(asked.slice(0, 5))); }
   { const r9 = await core(mk()).scan({ field: "Account_Notes", dataSpace: "default", types: ["mapping", "activation"] });
     ok("diagnostic notes: mapping rows + similar names; activation sources", r9.notes.some(n => /field mappings read in total/.test(n)) && r9.notes.some(n => /similar \(NOT exact\) field names seen: Account_Notes__c/.test(n)) && r9.notes.some(n => /Activations — .* from the All list, .* through the history/.test(n)), r9.notes.join(" | ")); }
   console.log("\n" + pass + " passed, " + fail + " failed"); process.exit(fail ? 1 : 0);

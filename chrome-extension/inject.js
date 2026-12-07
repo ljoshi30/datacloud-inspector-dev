@@ -25821,7 +25821,7 @@ processJSON();
     // worker writes the doc server-side. Used ONLY after we've LEARNED this org blocks the silent write
     // (so permissive orgs never see a tab). window.open must fire synchronously on the click gesture.
     var PING_ENABLED  = true;      // LIVE — silent Firestore write (no tab). Opt-out + per-feature/day throttle still apply.
-    var PING_VERSION  = "1.2.754"; // replaced per build by build.js (coarse, not identifying)
+    var PING_VERSION  = "1.2.755"; // replaced per build by build.js (coarse, not identifying)
     // Which build is this ping coming from? Public build keeps "public"; the @strip block below
     // overrides it to "dev" ONLY in the full/dev build (strip removes the override for public).
     var PING_BUILD    = "public";
@@ -26391,8 +26391,8 @@ processJSON();
         return idsP.then(function (idMap) {
           var ids = keepSpace(k, Object.keys(idMap)); st.listed = ids.length;
           if (!ids.length) { if (k !== "activation") warnings.push(t.label + ": none found to scan (empty list or the list could not be read)."); return; }
-          var ctx = { cached: 0, dataSpace: opts.dataSpace || opts.mapSpace || "default", spaces: (function () { var l = [], seen = {}; function add(x) { x = String(x || "").trim(); if (x && !seen[x.toLowerCase()]) { seen[x.toLowerCase()] = 1; l.push(x); } }
-            add(opts.dataSpace); add(opts.mapSpace); (opts.allSpaces || []).forEach(add); add("default"); return l; })() }, d = 0, aborted = false;
+          var ctx = { cached: 0, dataSpace: opts.dataSpace || opts.mapSpace || "", spaces: (function () { var l = [], seen = {}; function add(x) { x = String(x || "").trim(); if (x && !seen[x.toLowerCase()]) { seen[x.toLowerCase()] = 1; l.push(x); } }
+            add(opts.dataSpace); add(opts.mapSpace); (opts.allSpaces || []).forEach(add); return l; })() }, d = 0, aborted = false;
           return pool(ids, function (id) {
             if (aborted) return;
             return readEntry(t, id, ctx).then(function (entry) {
@@ -26449,7 +26449,22 @@ processJSON();
 
   (function () {
     try {
-      var _wuStore = {}, _wuCancel = false, _wuPanel = null, _wuLast = null;
+      var _wuStore = {}, _wuCancel = false, _wuPanel = null, _wuLast = null, _wuRunning = false, _wuPill = null, _wuForm = null;
+      function wuPillUpdate(txt) { if (_wuPill) _wuPill.firstChild.textContent = "Field Dependencies — " + txt; }
+      function wuMinimize() {   // × and minimize: hide the window, keep it (and any running scan + results) alive; a small chip restores it
+        if (!_wuPanel) return;
+        _wuPanel.style.display = "none";
+        if (!_wuPill) {
+          var pl = document.createElement("div"); pl.id = "dc-wu-pill";
+          pl.style.cssText = "position:fixed;left:16px;bottom:16px;z-index:2147483646;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:999px;padding:8px 14px;font:600 12px system-ui,sans-serif;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.4);";
+          pl.title = "Click to reopen Field Dependencies. Your scan and its results are kept — nothing is lost or cancelled.";
+          pl.appendChild(document.createElement("span"));
+          pl.onclick = function () { wuOpen("", ""); };
+          document.body.appendChild(pl); _wuPill = pl;
+        }
+        wuPillUpdate(_wuRunning ? "scan running in background" : (_wuLast ? "results ready (" + _wuLast.results.length + ")" : "minimized"));
+      }
+      function wuPillRemove() { if (_wuPill) { try { _wuPill.remove(); } catch (e) {} _wuPill = null; } }
       function wuPost(list, retried) {
         return wuReady().then(function () { return wuSend(list, retried); });
       }
@@ -26530,8 +26545,7 @@ processJSON();
           return next();
         }, function () {}).then(function () {
           try { if (_auraSniff && _auraSniff.dataSpace) found[_auraSniff.dataSpace] = found[_auraSniff.dataSpace] || ""; } catch (e) {}
-          found["default"] = found["default"] || "";
-          _wuSpaces = Object.keys(found).sort(function (a, b) { return a === "default" ? -1 : b === "default" ? 1 : a.localeCompare(b); }).map(function (n) { return { name: n, label: found[n] }; });
+          _wuSpaces = Object.keys(found).sort(function (a, b) { return a.localeCompare(b); }).map(function (n) { return { name: n, label: found[n] }; });
           return _wuSpaces;
         });
       }
@@ -26543,7 +26557,7 @@ processJSON();
       }
       function wuOpen(field, obj) {
         if (!obj) obj = wuDmoFromUrl(location.href);   // opened from a DMO detail page → that DMO is pre-filled
-        if (_wuPanel) { _wuPanel.style.display = "flex"; if (field || obj) _wuPanel.__set(field, obj); return; }
+        if (_wuPanel) { _wuPanel.style.display = "flex"; wuPillRemove(); if (field || obj) _wuPanel.__set(field, obj); return; }
         // A floating window, NOT a modal: no backdrop (the Salesforce page behind stays fully usable), drag by the title bar,
         // resize from the bottom-right corner, results scroll inside. It is removed when the inspector is turned off (see close below).
         var ov = el("div", "position:fixed;top:70px;left:max(8px,calc(50vw - 380px));width:min(760px,96vw);height:min(72vh,900px);min-width:420px;min-height:280px;max-width:98vw;max-height:96vh;resize:both;overflow:hidden;z-index:2147483646;border-radius:14px;box-shadow:0 18px 48px rgba(0,0,0,.55);display:flex;font:13px/1.45 -apple-system,sans-serif;");
@@ -26559,18 +26573,18 @@ processJSON();
           document.addEventListener("mousemove", mv, true); document.addEventListener("mouseup", up, true); ev.preventDefault();
         });
         head.appendChild(el("div", "font-weight:700;font-size:15px;", "Field Dependencies  (read-only)"));
-        var x = el("button", "border:none;background:none;color:#94a3b8;font-size:20px;cursor:pointer;", "×"); x.title = "Close"; x.onclick = function () { _wuCancel = true; ov.style.display = "none"; };
+        var x = el("button", "border:none;background:none;color:#94a3b8;font-size:20px;cursor:pointer;", "×"); x.title = "Close"; x.title = "Minimize — hides this window but keeps your scan and results. Click the chip at the bottom-left to reopen."; x.onclick = function () { wuMinimize(); };
         head.appendChild(x); box.appendChild(head);
         var form = el("div", "padding:12px 16px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;");
         function inp(ph, v) { var i = el("input", "padding:6px 8px;border-radius:6px;border:1px solid #334155;background:#020617;color:#e2e8f0;min-width:0;"); i.placeholder = ph; i.value = v || ""; return i; }
-        var fIn = inp("Field API name, e.g. Email__c", field), oIn = inp("Object API name (optional)", obj), dIn = inp("Data space (for mappings)", (_auraSniff && _auraSniff.dataSpace) || "default");
+        var fIn = inp("Field API name, e.g. Email__c", field), oIn = inp("Object API name (optional)", obj), dIn = inp("Data space API name", (_auraSniff && _auraSniff.dataSpace) || "__all__");
         // Data space: a real dropdown of the org's data space API names (read through Salesforce's own list call), with a typed fallback.
         var dsSel = el("select", "padding:6px 8px;border-radius:6px;border:1px solid #334155;background:#020617;color:#e2e8f0;min-width:0;color-scheme:dark;");
-        dsSel.title = "Data space (API name) — used for Data Stream mappings";
+        dsSel.title = "Data space. The list comes from your org (API name, with the label in brackets) — nothing is assumed. A data stream's field mappings are stored per data space, and segments/streams can be limited to one. \"All data spaces\" scans everything and applies no filter.";
         function dsFill(list, pick) {
           dsSel.textContent = "";
-          var seen = {}, cur = pick || dIn.value || "default";
-          list.concat([{ name: cur }]).forEach(function (d) { if (!d.name || seen[d.name]) return; seen[d.name] = 1; var o = document.createElement("option"); o.value = d.name; o.textContent = d.name + (d.label && d.label !== d.name ? "  (" + d.label + ")" : ""); dsSel.appendChild(o); });
+          var seen = {}, cur = pick || dIn.value || "__all__";
+          list.concat([{ name: cur }]).forEach(function (d) { if (!d.name || /^__/.test(d.name) || seen[d.name]) return; seen[d.name] = 1; var o = document.createElement("option"); o.value = d.name; o.textContent = d.name + (d.label && d.label !== d.name ? "  (" + d.label + ")" : ""); dsSel.appendChild(o); });
           var oa = document.createElement("option"); oa.value = "__all__"; oa.textContent = "All data spaces (no filter)"; dsSel.appendChild(oa);
           var ot = document.createElement("option"); ot.value = "__other__"; ot.textContent = "Other… (type the API name)"; dsSel.appendChild(ot);
           dsSel.value = cur; dIn.value = cur; dIn.style.display = "none";
@@ -26578,22 +26592,35 @@ processJSON();
         dsSel.onchange = function () { if (dsSel.value === "__all__") { dIn.style.display = "none"; dIn.value = "__all__"; } else if (dsSel.value === "__other__") { dIn.style.display = ""; dIn.value = ""; dIn.focus(); } else { dIn.style.display = "none"; dIn.value = dsSel.value; } };
         dsFill([], dIn.value);
         wuLoadSpaces().then(function (list) { dsFill(list, dIn.value); }, function () {});
+        fIn.title = "The field API name to look for, for example Email__c. Matches that exact name only (upper/lower case does not matter); a partly similar name is not a match.";
+        oIn.title = "Optional. The Data Model Object (or other object) the field belongs to, for example UnifiedIndividual__dlm. Use it when several objects share the same field name: places that do not show this object are listed under \"Possible\" instead of as confirmed.";
+        dIn.title = "Type the data space API name exactly as it is in your org.";
         form.appendChild(fIn); form.appendChild(oIn);
         var dsWrap = el("div", "display:flex;flex-direction:column;gap:4px;min-width:0;"); dsWrap.appendChild(dsSel); dsWrap.appendChild(dIn); form.appendChild(dsWrap);
+        var WU_HELP = {
+          segment: "Segments: reads every segment's filter rules and checks whether the field is used in them (include and exclude criteria).",
+          ir: "Identity Resolution: reads each ruleset's match rules and reconciliation rules and checks whether the field is used.",
+          ci: "Calculated Insights: reads each insight's SQL and checks whether the field appears in it.",
+          activation: "Activations: reads each activation's attributes and checks whether the field is one of the attributes sent out.",
+          mapping: "Data Stream mappings: reads every data stream's field mappings (source field to Data Model field), in each data space it is mapped in, and checks whether the field is mapped."
+        };
         var checks = {}, trow = el("div", "grid-column:1/-1;display:flex;flex-wrap:wrap;gap:12px;color:#cbd5e1;");
-        wuCore.ORDER.forEach(function (k) { var lb = el("label", "display:flex;gap:4px;align-items:center;cursor:pointer;"), c = document.createElement("input"); c.type = "checkbox"; c.checked = true; c.style.cssText = "width:16px;height:16px;accent-color:#22c55e;color-scheme:dark;cursor:pointer;"; checks[k] = c; lb.appendChild(c); lb.appendChild(document.createTextNode(wuCore.TYPES[k].label)); trow.appendChild(lb); });
+        wuCore.ORDER.forEach(function (k) { var lb = el("label", "display:flex;gap:4px;align-items:center;cursor:pointer;"), c = document.createElement("input"); c.type = "checkbox"; c.checked = true; c.style.cssText = "width:16px;height:16px;accent-color:#22c55e;color-scheme:dark;cursor:pointer;"; checks[k] = c; lb.appendChild(c); lb.appendChild(document.createTextNode(wuCore.TYPES[k].label)); lb.title = WU_HELP[k] || ""; c.title = lb.title; trow.appendChild(lb); });
         form.appendChild(trow);
         var brow = el("div", "grid-column:1/-1;display:flex;gap:8px;flex-wrap:wrap;");
-        function btn(t, primary) { return el("button", "border:none;border-radius:6px;padding:6px 12px;cursor:pointer;font-weight:600;" + (primary ? "background:#22c55e;color:#052e16;" : "background:#334155;color:#e2e8f0;"), t); }
-        var go = btn("Scan", true), cancel = btn("Cancel"), copy = btn("Copy results"), clr = btn("Clear cache");
+        function btn(t, primary, tip) { var b = el("button", "border:none;border-radius:6px;padding:6px 12px;cursor:pointer;font-weight:600;" + (primary ? "background:#22c55e;color:#052e16;" : "background:#334155;color:#e2e8f0;"), t); if (tip) b.title = tip; return b; }
+        var go = btn("Scan", true, "Start the scan. It only READS definitions through Salesforce's own page calls; nothing is changed in your org."),
+          cancel = btn("Cancel", false, "Stop the scan that is running. What was already found stays on screen and is marked as partial."),
+          copy = btn("Copy results", false, "Copy the results as tab-separated text (Type, Name, Id, Where used) to paste into a sheet."),
+          clr = btn("Clear cache", false, "Forget the definitions read earlier in this session, so the next scan reads everything fresh. Use it after you change something in the org.");
         [go, cancel, copy, clr].forEach(function (b) { brow.appendChild(b); }); form.appendChild(brow); box.appendChild(form);
-        var status = el("div", "padding:0 16px 6px;color:#fbbf24;", "Ready. Nothing is changed in Salesforce.");
+        var status = el("div", "padding:0 16px 6px;color:#fbbf24;", "Ready. Nothing is changed in Salesforce."); status.title = "Scan progress: which feature is being read and how many items are done.";
         var bar = el("div", "margin:0 16px 8px;height:4px;background:#1e293b;border-radius:2px;overflow:hidden;"), fill = el("div", "height:100%;width:0;background:#22c55e;transition:width .2s;"); bar.appendChild(fill);
         var out = el("div", "padding:0 16px 14px;overflow:auto;flex:1 1 auto;min-height:0;");
         box.appendChild(status); box.appendChild(bar); box.appendChild(out); ov.appendChild(box); document.body.appendChild(ov);
         ov.__set = function (f, o) { if (f) fIn.value = f; if (o) oIn.value = o; };
         _wuPanel = ov;
-        cancel.onclick = function () { _wuCancel = true; status.textContent = "Cancelling…"; };
+        cancel.onclick = function () { if (_wuRunning) { _wuCancel = true; status.textContent = "Cancelling…"; } };
         clr.onclick = function () { Object.keys(_wuStore).forEach(function (k) { delete _wuStore[k]; }); status.textContent = "Cache cleared."; };
         copy.onclick = function () { if (_wuLast) { try { navigator.clipboard.writeText(wuToTsv(_wuLast)); status.textContent = "Copied " + _wuLast.results.length + " rows."; } catch (e) {} } };
         function render(res) {
@@ -26605,6 +26632,7 @@ processJSON();
           res.warnings.forEach(function (w) { out.appendChild(el("div", "color:#fbbf24;font-size:12px;margin:2px 0;", "⚠ " + w)); });
           var det = document.createElement("details"); det.style.cssText = "margin:6px 0 8px;";
           var sm = el("summary", "cursor:pointer;color:#94a3b8;font-size:12px;", "What was scanned — " + cov + (res.notes && res.notes.length ? "  (" + res.notes.length + " details)" : ""));
+          sm.title = "Click to see exactly what was read for each feature: how many items, which list was used, which data spaces, and any items that could not be read.";
           det.appendChild(sm);
           (res.notes || []).forEach(function (w) { det.appendChild(el("div", "color:#94a3b8;font-size:11px;margin:1px 0 1px 12px;", "ℹ " + w)); });
           out.appendChild(det);
@@ -26614,10 +26642,10 @@ processJSON();
             list.forEach(function (r) { if (!gi[r.type]) { gi[r.type] = { label: r.typeLabel, rows: [] }; groups.push(gi[r.type]); } gi[r.type].rows.push(r); });
             groups.forEach(function (g) {
               var d = document.createElement("details"); d.className = "dc-wu-grp"; d.style.cssText = "margin:6px 0;border:1px solid #1e293b;border-radius:6px;padding:2px 8px;"; d.open = !!openAll;
-              d.appendChild(el("summary", "cursor:pointer;color:#7dd3fc;font-weight:700;padding:4px 0;", g.label + " (" + g.rows.length + ")"));
+              var gs = el("summary", "cursor:pointer;color:#7dd3fc;font-weight:700;padding:4px 0;", g.label + " (" + g.rows.length + ")"); gs.title = "Click to open or close the " + g.rows.length + " " + g.label + " that use this field."; d.appendChild(gs);
               g.rows.forEach(function (r) {
                 var row = el("div", "padding:6px 8px;background:#111c33;border-radius:6px;margin-bottom:4px;");
-                var a = el("a", "color:#e2e8f0;font-weight:600;text-decoration:underline;", r.name); a.href = r.url; a.target = "_blank"; a.rel = "noopener";
+                var a = el("a", "color:#e2e8f0;font-weight:600;text-decoration:underline;", r.name); a.href = r.url; a.target = "_blank"; a.rel = "noopener"; a.title = "Open this " + r.typeLabel + " in a new tab";
                 row.appendChild(a); if (r.name !== r.id) row.appendChild(el("span", "color:#64748b;margin-left:8px;font-size:11px;", r.id));
                 r.details.forEach(function (x) { row.appendChild(el("div", "color:#cbd5e1;font-size:12px;", x)); });
                 d.appendChild(row);
@@ -26627,30 +26655,39 @@ processJSON();
           }
           if (conf.length) {
             var bar2 = el("div", "margin:8px 0 2px;font-size:11px;");
-            [["Expand all", true], ["Collapse all", false]].forEach(function (p, ix) { var b = el("a", "color:#7dd3fc;cursor:pointer;" + (ix ? "margin-left:10px;" : ""), p[0]); b.onclick = function () { out.querySelectorAll("details.dc-wu-grp").forEach(function (d) { d.open = p[1]; }); }; bar2.appendChild(b); });
+            [["Expand all", true], ["Collapse all", false]].forEach(function (p, ix) { var b = el("a", "color:#7dd3fc;cursor:pointer;" + (ix ? "margin-left:10px;" : ""), p[0]); b.title = p[1] ? "Open every feature section below." : "Close every feature section below."; b.onclick = function () { out.querySelectorAll("details.dc-wu-grp").forEach(function (d) { d.open = p[1]; }); }; bar2.appendChild(b); });
             out.appendChild(bar2);
           }
           drawRows(conf, out, conf.length <= 8);
           if (poss.length) {
             var pd = document.createElement("details"); pd.style.cssText = "margin:12px 0 4px;";
-            pd.appendChild(el("summary", "cursor:pointer;color:#fbbf24;font-size:12px;font-weight:600;", "Possible — same field name, object not shown (" + poss.length + ")"));
+            var ps = el("summary", "cursor:pointer;color:#fbbf24;font-size:12px;font-weight:600;", "Possible — same field name, object not shown (" + poss.length + ")"); ps.title = "These places use a field with this exact name, but their definition does not mention the object you entered, so it may be a different object's field. Not confirmed."; pd.appendChild(ps);
             drawRows(poss, pd, true); out.appendChild(pd);
           }
         }
         go.onclick = function () {
           var types = wuCore.ORDER.filter(function (k) { return checks[k].checked; });
-          _wuCancel = false; go.disabled = true; out.textContent = ""; fill.style.width = "0";
-          wuCore.scan({ field: fIn.value, object: oIn.value, dataSpace: (dIn.value.trim() === "__all__") ? "" : (dIn.value.trim() || "default"), mapSpace: (_auraSniff && _auraSniff.dataSpace) || "default", allSpaces: Array.prototype.map.call(dsSel.options, function (o) { return o.value; }).filter(function (v) { return v && !/^__/.test(v); }), types: types, isCancelled: function () { return _wuCancel; },
-            onProgress: function (p) { status.textContent = wuCore.TYPES[p.type].label + " — " + p.phase + (p.total ? " " + p.done + "/" + p.total : ""); fill.style.width = (p.total ? Math.round(p.done / p.total * 100) : 0) + "%"; } })
-            .then(function (res) { _wuLast = res; status.textContent = res.cancelled ? "Cancelled — partial result below." : "Done."; fill.style.width = "100%"; render(res); },
-              function (e) { status.textContent = "Error: " + (e && e.message || e); })
-            .then(function () { go.disabled = false; });
+          _wuCancel = false; _wuRunning = true; go.disabled = true; fill.style.width = "0";   // previous results stay on screen until the new scan has something to show
+          _wuForm = null;
+          wuCore.scan({ field: fIn.value, object: oIn.value, dataSpace: (dIn.value.trim() === "__all__") ? "" : dIn.value.trim(), mapSpace: (_auraSniff && _auraSniff.dataSpace) || "", allSpaces: Array.prototype.map.call(dsSel.options, function (o) { return o.value; }).filter(function (v) { return v && !/^__/.test(v); }), types: types, isCancelled: function () { return _wuCancel; },
+            onProgress: function (p) { status.textContent = wuCore.TYPES[p.type].label + " — " + p.phase + (p.total ? " " + p.done + "/" + p.total : ""); wuPillUpdate("scanning " + status.textContent); fill.style.width = (p.total ? Math.round(p.done / p.total * 100) : 0) + "%"; } })
+            .then(function (res) {
+              if (res.cancelled && !res.results.length && _wuLast) { status.textContent = "Cancelled — your previous results are kept below."; return; }
+              _wuLast = res; _wuForm = { f: fIn.value, o: oIn.value };
+              status.textContent = res.cancelled ? "Cancelled — partial result below." : "Done."; fill.style.width = "100%"; render(res); },
+              function (e) { status.textContent = "Error: " + (e && e.message || e) + (_wuLast ? " — previous results are kept below." : ""); })
+            .then(function () { _wuRunning = false; go.disabled = false; if (_wuPill) wuPillUpdate(_wuLast ? "results ready (" + _wuLast.results.length + ")" : "finished"); });
         };
+        if (_wuLast) {   // reopened after the window was removed (page change): show the last scan again instead of an empty panel
+          if (_wuForm) { fIn.value = _wuForm.f; oIn.value = _wuForm.o; }
+          render(_wuLast); status.textContent = "Showing your last scan (" + _wuLast.field + (_wuLast.object ? " on " + _wuLast.object : "") + ") — press Scan to refresh.";
+        }
         if (field || obj) _wuPanel.__set(field, obj);
       }
-      function wuClose() {   // inspector turned off → stop any scan and remove the panel + its button
-        _wuCancel = true;
+      function wuClose() {   // inspector turned off / page changed → stop any scan and remove the panel; the LAST RESULTS are kept for the next open
+        _wuCancel = true; _wuRunning = false;
         try { var p = document.getElementById("dc-wu-panel"); if (p) p.remove(); } catch (e) {}
+        wuPillRemove();
         _wuPanel = null;
       }
       window.__dcWhereUsed = { open: wuOpen, core: wuCore, cache: _wuStore, close: wuClose };
