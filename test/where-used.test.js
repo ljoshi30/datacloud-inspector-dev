@@ -156,6 +156,22 @@ function mk(over) {
     asked.length = 0;
     await core(mk(ov)).scan({ field: F, object: O, dataSpace: "", allSpaces: ["Org_Space_A"], types: ["mapping"] });
     ok("a name the org reports (dropdown) is asked as given", asked.length > 0 && asked.every(x => x === "Org_Space_A"), JSON.stringify(asked.slice(0, 5))); }
+  console.log("\n11. every feature honours the chosen data space (A / B / all)");
+  { const SPC = { [SEG[0]]: "A", [SEG[1]]: "B", [CI[0]]: "A", [CI[1]]: "B", [DS[0]]: "A", [DS[1]]: "B", [IR[0]]: "B", [ACT[0]]: "B" };
+    const LISTS = { MarketSegment: SEG, IdentityResolution: IR, MktCalculatedInsight: CI, DataStream: DS };
+    const ov = (d, p) => { if (/getDataModelingInfoWithDataSpace/.test(d)) return { state: "SUCCESS", returnValue: { info: {} } };
+      if (!/postListRecordsByName/.test(d)) return null;
+      if (!/^All_/.test(p.listViewApiName)) return { state: "ERROR", error: [{ message: "bad view" }] };
+      const ids = LISTS[p.objectApiName] || (/Activation/i.test(p.objectApiName) ? ACT : []);
+      return { state: "SUCCESS", returnValue: { count: ids.length, nextPageToken: null, records: ids.map(id => ({ id, fields: { Name: { value: "n" + id }, DataSpace: { value: { fields: { Name: { value: SPC[id] } } } } } })) } }; };
+    const kinds = r => [...new Set(r.results.map(x => x.type))].sort().join();
+    const rA = await core(mk(ov)).scan({ field: F, object: O, dataSpace: "A", allSpaces: ["A", "B"] });
+    const rB = await core(mk(ov)).scan({ field: F, object: O, dataSpace: "B", allSpaces: ["A", "B"] });
+    const rAll = await core(mk(ov)).scan({ field: F, object: O, dataSpace: "", allSpaces: ["A", "B"] });
+    ok("space A: only A items (segment, ci, mapping)", kinds(rA) === "ci,mapping,segment", kinds(rA));
+    ok("space B: only B items (activation, ir)", kinds(rB) === "activation,ir", kinds(rB));
+    ok("all data spaces: everything", kinds(rAll) === "activation,ci,ir,mapping,segment", kinds(rAll));
+    ok("listed counts shrink with the chosen space", rA.stats.ci.listed === 1 && rA.stats.mapping.listed === 1 && rA.stats.ir.listed === 0 && rAll.stats.ci.listed === 2, JSON.stringify([rA.stats.ci, rA.stats.ir, rA.stats.mapping])); }
   { const r9 = await core(mk()).scan({ field: "Account_Notes", dataSpace: "default", types: ["mapping", "activation"] });
     ok("diagnostic notes: mapping rows + similar names; activation sources", r9.notes.some(n => /field mappings read in total/.test(n)) && r9.notes.some(n => /similar \(NOT exact\) field names seen: Account_Notes__c/.test(n)) && r9.notes.some(n => /Activations — .* from the All list, .* through the history/.test(n)), r9.notes.join(" | ")); }
   console.log("\n" + pass + " passed, " + fail + " failed"); process.exit(fail ? 1 : 0);
