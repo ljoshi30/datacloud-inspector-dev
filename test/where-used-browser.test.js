@@ -52,7 +52,7 @@ function act(a) {
   });
   await new Promise(r => srv.listen(0, r));
   const dbg = 9900 + Math.floor(Math.random() * 40), prof = fs.mkdtempSync("/tmp/chr-wu-");
-  const ch = cp.spawn(CHROME, ["--headless=new", "--disable-gpu", "--no-sandbox", "--window-size=1200,900", "--remote-debugging-port=" + dbg, "--user-data-dir=" + prof, "about:blank"], { stdio: "ignore" });
+  const ch = cp.spawn(CHROME, ["--headless=new", "--disable-gpu", "--no-sandbox", "--window-size=" + (process.env.WU_W || 1200) + ",900", "--remote-debugging-port=" + dbg, "--user-data-dir=" + prof, "about:blank"], { stdio: "ignore" });
   let tgt = null; for (let i = 0; i < 40 && !tgt; i++) { await new Promise(r => setTimeout(r, 250)); try { tgt = (await (await fetch("http://127.0.0.1:" + dbg + "/json/list")).json()).find(t => t.type === "page"); } catch (e) {} }
   const ws = new WebSocket(tgt.webSocketDebuggerUrl); await new Promise(r => ws.onopen = r);
   let id = 0; const pend = {}; ws.onmessage = m => { const d = JSON.parse(m.data); if (d.id && pend[d.id]) { pend[d.id](d); delete pend[d.id]; } };
@@ -69,6 +69,7 @@ function act(a) {
     await ev("document.getElementById('dc-field-deps-row').click()"); await sleep(250);
     ok("clicking the row opens the panel with this DMO prefilled", await ev("!!document.getElementById('dc-wu-panel') && [...document.querySelectorAll('#dc-wu-panel input')].some(i=>i.value==='Obj__dlm')"));
     ok("opened from a DMO detail page: object box is prefilled with that DMO", await ev("[...document.querySelectorAll('#dc-wu-panel input')].some(i=>i.value==='Obj__dlm')"));
+    if (process.env.WU_SHOT) fs.writeFileSync(process.env.WU_SHOT + "-empty.png", Buffer.from((await send("Page.captureScreenshot", {})).result.data, "base64"));
     ok("panel is titled Field Dependencies", /Field Dependencies/.test(await ev("document.getElementById('dc-wu-panel').innerText")));
     // the page makes one ordinary aura call (as Salesforce does) -> hook copies the session
     await ev("fetch('/aura?r=1',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'message='+encodeURIComponent(JSON.stringify({actions:[]}))+'&aura.context='+encodeURIComponent('{\"mode\":\"PROD\"}')+'&aura.pageURI=%2Flightning&aura.token=tok123'})");
@@ -83,6 +84,7 @@ function act(a) {
     await ev("[...document.querySelectorAll('#dc-wu-panel button')].find(b=>b.textContent==='Scan').click()");
     let txt = ""; for (let i = 0; i < 40; i++) { await sleep(150); txt = await ev("document.getElementById('dc-wu-panel').innerText"); if (/Done\./.test(txt)) break; }
     ok("scan finishes", /Done\./.test(txt), txt.slice(0, 400));
+    if (process.env.WU_SHOT) fs.writeFileSync(process.env.WU_SHOT + "-results.png", Buffer.from((await send("Page.captureScreenshot", {})).result.data, "base64"));
     const collapsedTxt = txt;
     ok("scan details are collapsed by default (not dumped in the result)", !/list view "All_MarketSegments"/.test(collapsedTxt) && /What was scanned/.test(collapsedTxt));
     ok("IR/activation hits (object not shown) are under a collapsed Possible group, not confirmed", /Possible — same field name, object not shown \(\d+\)/.test(collapsedTxt) && !collapsedTxt.includes(NAME(IR[1])));
@@ -112,6 +114,21 @@ function act(a) {
     const r1 = JSON.parse(await ev("JSON.stringify(document.getElementById('dc-wu-panel').getBoundingClientRect())"));
     ok("dragging the title bar moves the panel", Math.abs((r1.left - r0.left) - 60) < 3 && Math.abs((r1.top - r0.top) - 60) < 3, JSON.stringify([r0.left, r0.top, r1.left, r1.top]));
     ok("panel is resizable", await ev("getComputedStyle(document.getElementById('dc-wu-panel')).resize")==="both");
+    // ---- UX: keyboard, states, layout of the verdict
+    ok("panel is a labelled dialog", await ev("document.getElementById(\"dc-wu-panel\").getAttribute(\"role\")===\"dialog\" && !!document.getElementById(\"dc-wu-panel\").getAttribute(\"aria-label\")"));
+    ok("fields have visible captions", /Field API name/.test(await ev("document.getElementById(\"dc-wu-panel\").innerText")) && /Data space/.test(await ev("document.getElementById(\"dc-wu-panel\").innerText")));
+    ok("Cancel is disabled when idle; Copy/CSV enabled with results", await ev("(()=>{const b=t=>[...document.querySelectorAll(\"#dc-wu-panel button\")].find(x=>x.textContent===t);return b(\"Cancel\").disabled && !b(\"Copy results\").disabled && !!b(\"Download CSV\") && !b(\"Download CSV\").disabled})()"));
+    ok("verdict is a card with a plain-language next step", await ev("(()=>{const c=document.querySelector(\"#dc-wu-panel [role=status]\");return !!c && /USED|NOT CERTAIN|NOT FOUND/.test(c.innerText) && /Review|Do not treat|Every component/.test(c.innerText)})()"));
+    ok("warnings sit in their own amber box AFTER the results (not above them)", await ev("(()=>{const p=document.getElementById(\"dc-wu-panel\");const d=[...p.querySelectorAll(\"details\")].find(x=>/Not fully checked/.test(x.innerText));const g=p.querySelector(\"details.dc-wu-grp\");return !!d && !!g && !!(g.compareDocumentPosition(d) & 4)})()"));
+    ok("each hit has Copy ID", await ev("[...document.querySelectorAll(\"#dc-wu-panel a\")].some(a=>a.textContent===\"Copy ID\")"));
+    await ev("[...document.querySelectorAll(\"#dc-wu-panel button\")].find(b=>b.textContent===\"Clear cache\").click()");
+    await ev("(()=>{const i=document.querySelector(\"#dc-wu-panel input\");i.dispatchEvent(new KeyboardEvent(\"keydown\",{key:\"Enter\",bubbles:true}))})()");
+    ok("Enter in the field box starts a scan and dims the previous results", await ev("(()=>{const d=document.getElementById(\"dc-wu-panel\");return /PREVIOUS scan/.test(d.innerText) && [...d.querySelectorAll(\"div\")].some(x=>getComputedStyle(x).opacity===\"0.4\")})()"));
+    for (let i = 0; i < 40 && await ev("[...document.querySelectorAll(\"#dc-wu-panel button\")].find(b=>b.textContent===\"Scan\").disabled"); i++) await sleep(150);
+    ok("after the scan the results are no longer dimmed", await ev("![...document.getElementById(\"dc-wu-panel\").querySelectorAll(\"div\")].some(x=>getComputedStyle(x).opacity===\"0.4\")"));
+    await ev("document.getElementById(\"dc-wu-panel\").dispatchEvent(new KeyboardEvent(\"keydown\",{key:\"Escape\",bubbles:true}))"); await sleep(80);
+    ok("Esc minimizes (results kept)", await ev("document.getElementById(\"dc-wu-panel\").style.display===\"none\" && !!document.getElementById(\"dc-wu-pill\")"));
+    await ev("document.getElementById(\"dc-wu-pill\").click()"); await sleep(80);
     // ---- accidental close: × only minimizes; results survive; re-open and page change keep them
     const grpBefore = await ev("document.querySelectorAll(\"#dc-wu-panel details.dc-wu-grp\").length");
     await ev("[...document.querySelectorAll(\"#dc-wu-panel button\")].find(b=>b.textContent===\"×\").click()"); await sleep(150);

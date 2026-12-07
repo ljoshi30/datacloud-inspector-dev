@@ -25821,7 +25821,7 @@ processJSON();
     // worker writes the doc server-side. Used ONLY after we've LEARNED this org blocks the silent write
     // (so permissive orgs never see a tab). window.open must fire synchronously on the click gesture.
     var PING_ENABLED  = true;      // LIVE — silent Firestore write (no tab). Opt-out + per-feature/day throttle still apply.
-    var PING_VERSION  = "1.2.757"; // replaced per build by build.js (coarse, not identifying)
+    var PING_VERSION  = "1.2.758"; // replaced per build by build.js (coarse, not identifying)
     // Which build is this ping coming from? Public build keeps "public"; the @strip block below
     // overrides it to "dev" ONLY in the full/dev build (strip removes the override for public).
     var PING_BUILD    = "public";
@@ -26421,7 +26421,7 @@ processJSON();
                 entry.maps.forEach(function (m) { [m.sf, m.tf].forEach(function (nm) { var l = String(nm || "").toLowerCase(); if (l && l !== field.toLowerCase() && core.length >= 5 && (l.indexOf(core) >= 0 || (l.length >= 5 && core.indexOf(l.replace(/__c$/, "")) >= 0))) { ctx.near = ctx.near || {}; ctx.near[nm] = (ctx.near[nm] || 0) + 1; } }); }); }
               var hits = hitsOf(t, entry, field, obj);
               if (entry.partial) { st.partial = (st.partial || 0) + 1; if (st.errors.length < 5) st.errors.push(id + ": only part of the definition was readable"); }
-              if (hits.length) results.push({ type: k, typeLabel: t.label, id: id, name: idMap[id] || id, details: hits, possible: !!obj && hits.every(function (h) { return /object not shown in this definition/.test(h); }), url: "/lightning/r/" + t.entity + "/" + id + "/view" });
+              if (hits.length) results.push({ type: k, typeLabel: t.label, id: id, name: idMap[id] || id, space: spaceBy[k][id] || "", details: hits, possible: !!obj && hits.every(function (h) { return /object not shown in this definition/.test(h); }), url: "/lightning/r/" + t.entity + "/" + id + "/view" });
             }, function (e) {
               st.failed++; if (st.errors.length < 5) st.errors.push((idMap[id] ? "“" + idMap[id] + "” " : "") + id + ": " + (e && e.message || e));
               if (st.failed >= 3 && st.read === 0 && !st.aborted) { aborted = true; st.aborted = true; warnings.push(t.label + ": stopped — the first " + st.failed + " reads all failed (" + (e && e.message || e) + "). Result for this type is UNKNOWN, not clean."); }
@@ -26484,7 +26484,7 @@ processJSON();
         _wuPanel.style.display = "none";
         if (!_wuPill) {
           var pl = document.createElement("div"); pl.id = "dc-wu-pill";
-          pl.style.cssText = "position:fixed;left:16px;bottom:16px;z-index:2147483646;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:999px;padding:8px 14px;font:600 12px system-ui,sans-serif;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.4);";
+          pl.style.cssText = "position:fixed;right:84px;bottom:22px;z-index:2147483646;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:999px;padding:8px 14px;font:600 12px system-ui,sans-serif;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.4);";
           pl.title = "Click to reopen Field Dependencies. Your scan and its results are kept — nothing is lost or cancelled.";
           pl.appendChild(document.createElement("span"));
           pl.onclick = function () { if (_wuPanel) { _wuPanel.style.display = "flex"; wuPillRemove(); } };   // restore exactly as it was — do NOT re-prefill from the current page
@@ -26601,7 +26601,8 @@ processJSON();
         // A floating window, NOT a modal: no backdrop (the Salesforce page behind stays fully usable), drag by the title bar,
         // resize from the bottom-right corner, results scroll inside. It is removed when the inspector is turned off (see close below).
         var ov = el("div", "position:fixed;top:70px;left:max(8px,calc(50vw - 380px));width:min(760px,96vw);height:min(72vh,900px);min-width:420px;min-height:280px;max-width:98vw;max-height:96vh;resize:both;overflow:hidden;z-index:2147483646;border-radius:14px;box-shadow:0 18px 48px rgba(0,0,0,.55);display:flex;font:13px/1.45 -apple-system,sans-serif;");
-        ov.id = "dc-wu-panel";
+        ov.id = "dc-wu-panel"; ov.setAttribute("role", "dialog"); ov.setAttribute("aria-label", "Field Dependencies");
+        ov.addEventListener("keydown", function (e) { if (e.key === "Escape") { e.stopPropagation(); wuMinimize(); } });   // Esc = minimize (never loses anything)
         var box = el("div", "flex:1;min-width:0;min-height:0;background:#0f172a;color:#e2e8f0;display:flex;flex-direction:column;overflow:hidden;");
         var head = el("div", "display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid #1e293b;cursor:move;user-select:none;flex-shrink:0;");
         head.title = "Drag to move · drag the bottom-right corner to resize";
@@ -26613,9 +26614,10 @@ processJSON();
           document.addEventListener("mousemove", mv, true); document.addEventListener("mouseup", up, true); ev.preventDefault();
         });
         head.appendChild(el("div", "font-weight:700;font-size:15px;", "Field Dependencies  (read-only)"));
-        var x = el("button", "border:none;background:none;color:#94a3b8;font-size:20px;cursor:pointer;", "×"); x.title = "Close"; x.title = "Minimize — hides this window but keeps your scan and results. Click the chip at the bottom-left to reopen."; x.onclick = function () { wuMinimize(); };
+        var x = el("button", "border:none;background:none;color:#94a3b8;font-size:20px;cursor:pointer;", "×"); x.setAttribute("aria-label", "Minimize"); x.title = "Minimize — hides this window but keeps your scan and results. Click the chip at the bottom-right to reopen."; x.onclick = function () { wuMinimize(); };
         head.appendChild(x); box.appendChild(head);
-        var form = el("div", "padding:12px 16px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;");
+        var form = el("div", "padding:12px 16px;display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px 8px;");
+        function cap(text, node) { var w = el("label", "display:flex;flex-direction:column;gap:3px;min-width:0;font-size:11px;font-weight:600;color:#94a3b8;letter-spacing:.02em;"); w.appendChild(document.createTextNode(text)); w.appendChild(node); return w; }
         function inp(ph, v) { var i = el("input", "padding:6px 8px;border-radius:6px;border:1px solid #334155;background:#020617;color:#e2e8f0;min-width:0;"); i.placeholder = ph; i.value = v || ""; return i; }
         var fIn = inp("Field API name, e.g. Email__c", field), oIn = inp("Object API name (optional)", obj), dIn = inp("Data space API name", (_auraSniff && _auraSniff.dataSpace) || "__all__");
         // Data space: a real dropdown of the org's data space API names (read through Salesforce's own list call), with a typed fallback.
@@ -26635,8 +26637,10 @@ processJSON();
         fIn.title = "The field API name to look for, for example Email__c. Matches that exact name only (upper/lower case does not matter); a partly similar name is not a match.";
         oIn.title = "Optional. The Data Model Object (or other object) the field belongs to, for example UnifiedIndividual__dlm. Use it when several objects share the same field name: places that do not show this object are listed under \"Possible\" instead of as confirmed.";
         dIn.title = "Type the data space API name exactly as it is in your org.";
-        form.appendChild(fIn); form.appendChild(oIn);
-        var dsWrap = el("div", "display:flex;flex-direction:column;gap:4px;min-width:0;"); dsWrap.appendChild(dsSel); dsWrap.appendChild(dIn); form.appendChild(dsWrap);
+        fIn.setAttribute("aria-label", "Field API name"); oIn.setAttribute("aria-label", "Object API name (optional)"); dsSel.setAttribute("aria-label", "Data space"); dIn.setAttribute("aria-label", "Data space API name");
+        [fIn, oIn].forEach(function (i) { i.addEventListener("keydown", function (e) { if (e.key === "Enter" && !go.disabled) { e.preventDefault(); go.click(); } }); });   // Enter = Scan
+        form.appendChild(cap("Field API name", fIn)); form.appendChild(cap("Object (optional)", oIn));
+        var dsWrap = el("div", "display:flex;flex-direction:column;gap:4px;min-width:0;"); dsWrap.appendChild(dsSel); dsWrap.appendChild(dIn); form.appendChild(cap("Data space", dsWrap));
         var WU_HELP = {
           segment: "Segments: reads every segment's filter rules and checks whether the field is used in them (include and exclude criteria).",
           ir: "Identity Resolution: reads each ruleset's match rules and reconciliation rules and checks whether the field is used.",
@@ -26644,7 +26648,8 @@ processJSON();
           activation: "Activations: reads each activation's attributes and checks whether the field is one of the attributes sent out.",
           mapping: "Data Stream mappings: reads every data stream's field mappings (source field to Data Model field), in each data space it is mapped in, and checks whether the field is mapped."
         };
-        var checks = {}, trow = el("div", "grid-column:1/-1;display:flex;flex-wrap:wrap;gap:12px;color:#cbd5e1;");
+        var checks = {}, trow = el("div", "grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px 14px;color:#cbd5e1;align-items:center;");
+        trow.appendChild(el("span", "font-size:11px;font-weight:600;color:#94a3b8;", "Look in:"));
         wuCore.ORDER.forEach(function (k) { var lb = el("label", "display:flex;gap:4px;align-items:center;cursor:pointer;"), c = document.createElement("input"); c.type = "checkbox"; c.checked = true; c.style.cssText = "width:16px;height:16px;accent-color:#22c55e;color-scheme:dark;cursor:pointer;"; checks[k] = c; lb.appendChild(c); lb.appendChild(document.createTextNode(wuCore.TYPES[k].label)); lb.title = WU_HELP[k] || ""; c.title = lb.title; trow.appendChild(lb); });
         form.appendChild(trow);
         var brow = el("div", "grid-column:1/-1;display:flex;gap:8px;flex-wrap:wrap;");
@@ -26652,15 +26657,34 @@ processJSON();
         var go = btn("Scan", true, "Start the scan. It only READS definitions through Salesforce's own page calls; nothing is changed in your org."),
           cancel = btn("Cancel", false, "Stop the scan that is running. What was already found stays on screen and is marked as partial."),
           copy = btn("Copy results", false, "Copy the results as tab-separated text (Type, Name, Id, Where used) to paste into a sheet."),
+          csv = btn("Download CSV", false, "Save the results as a CSV file you can open in Excel."),
           clr = btn("Clear cache", false, "Forget the definitions read earlier in this session, so the next scan reads everything fresh. Use it after you change something in the org.");
-        [go, cancel, copy, clr].forEach(function (b) { brow.appendChild(b); }); form.appendChild(brow); box.appendChild(form);
-        var status = el("div", "padding:0 16px 6px;color:#fbbf24;", "Ready. Nothing is changed in Salesforce."); status.title = "Scan progress: which feature is being read and how many items are done.";
+        [go, cancel, copy, csv, clr].forEach(function (b) { brow.appendChild(b); });
+        function syncBtns() { cancel.disabled = !_wuRunning; copy.disabled = csv.disabled = !_wuLast || !_wuLast.results.length; [cancel, copy, csv].forEach(function (b) { b.style.opacity = b.disabled ? ".4" : "1"; b.style.cursor = b.disabled ? "default" : "pointer"; }); go.style.opacity = go.disabled ? ".6" : "1"; } form.appendChild(brow); box.appendChild(form);
+        var status = el("div", "padding:0 16px 6px;color:#fbbf24;", "Ready. Nothing is changed in Salesforce."); status.title = "Scan progress: which feature is being read and how many items are done."; status.setAttribute("aria-live", "polite"); status.style.color = "#cbd5e1";
         var bar = el("div", "margin:0 16px 8px;height:4px;background:#1e293b;border-radius:2px;overflow:hidden;"), fill = el("div", "height:100%;width:0;background:#22c55e;transition:width .2s;"); bar.appendChild(fill);
         var out = el("div", "padding:0 16px 14px;overflow:auto;flex:1 1 auto;min-height:0;");
+        function hint() {
+          out.textContent = "";
+          var h = el("div", "margin:10px 0;padding:14px;border:1px dashed #334155;border-radius:10px;color:#94a3b8;line-height:1.6;");
+          h.appendChild(el("div", "color:#e2e8f0;font-weight:700;margin-bottom:4px;", "Find out where a field is used before you change or delete it"));
+          h.appendChild(document.createTextNode("Type a field API name (for example Email__c), optionally its object, then press Scan (or Enter). The scan only reads — nothing is changed. Hover any control for help."));
+          out.appendChild(h);
+        }
+        if (!_wuLast) hint();
         box.appendChild(status); box.appendChild(bar); box.appendChild(out); ov.appendChild(box); document.body.appendChild(ov);
         ov.__set = function (f, o) { if (f) fIn.value = f; if (o) oIn.value = o; };
         _wuPanel = ov;
         cancel.onclick = function () { if (_wuRunning) { _wuCancel = true; status.textContent = "Cancelling…"; } };
+        function dlCsv() {
+          if (!_wuLast) return;
+          var q = function (v) { return '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"'; };
+          var rows = [["Type", "Name", "Id", "Data space", "Confidence", "Where used"]].concat(_wuLast.results.map(function (r) { return [r.typeLabel, r.name, r.id, r.space || "", r.possible ? "possible" : "confirmed", r.details.join(" | ")]; }));
+          var blob = new Blob(["\ufeff" + rows.map(function (r) { return r.map(q).join(","); }).join("\r\n")], { type: "text/csv" });
+          var a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "field-dependencies-" + _wuLast.field + ".csv"; document.body.appendChild(a); a.click(); setTimeout(function () { try { a.remove(); URL.revokeObjectURL(a.href); } catch (e) {} }, 500);
+          status.textContent = "Saved " + _wuLast.results.length + " rows as CSV.";
+        }
+        csv.onclick = dlCsv; syncBtns();
         clr.onclick = function () { Object.keys(_wuStore).forEach(function (k) { delete _wuStore[k]; }); status.textContent = "Cache cleared."; };
         copy.onclick = function () { if (_wuLast) { try { navigator.clipboard.writeText(wuToTsv(_wuLast)); status.textContent = "Copied " + _wuLast.results.length + " rows."; } catch (e) {} } };
         function render(res) {
@@ -26668,14 +26692,31 @@ processJSON();
           var total = 0, counts = {}; res.results.forEach(function (r) { counts[r.type] = (counts[r.type] || 0) + 1; total++; });
           var cov = wuCore.ORDER.filter(function (k) { return res.stats[k]; }).map(function (k) { var s = res.stats[k]; return wuCore.TYPES[k].label + ": read " + s.read + " of " + s.listed + (s.cached ? " (" + s.cached + " cached)" : ""); }).join("  ·  ");
           var vd = wuCore.verdict(res);
-          out.appendChild(el("div", "font-weight:700;margin:6px 0;color:" + ({ found: "#f87171", unknown: "#fbbf24", clean: "#4ade80" })[vd.level] + ";", vd.text));
-          res.warnings.forEach(function (w) { out.appendChild(el("div", "color:#fbbf24;font-size:12px;margin:2px 0;", "⚠ " + w)); });
-          var det = document.createElement("details"); det.style.cssText = "margin:6px 0 8px;";
+          out.style.opacity = "1";
+          var col = ({ found: "#f87171", unknown: "#fbbf24", clean: "#4ade80" })[vd.level], ico = ({ found: "●", unknown: "▲", clean: "✔" })[vd.level], lbl = ({ found: "USED", unknown: "NOT CERTAIN", clean: "NOT FOUND" })[vd.level];
+          var card = el("div", "margin:8px 0 10px;padding:12px 14px;border-radius:10px;background:#111c33;border-left:5px solid " + col + ";");
+          card.setAttribute("role", "status");
+          card.appendChild(el("div", "font-size:11px;font-weight:800;letter-spacing:.08em;color:" + col + ";", ico + "  " + lbl));
+          card.appendChild(el("div", "font-size:15px;font-weight:700;color:#f1f5f9;margin-top:2px;", vd.text));
+          var nextStep = ({ found: "Review the places below before you change or delete this field." + (res.warnings.length ? " Some parts were not fully checked (amber box below), so there may be more." : ""), unknown: "Do not treat this as safe to delete — open “Not fully checked” below to see what was missed, then Scan again.", clean: "Every component was read and none uses this field." })[vd.level];
+          card.appendChild(el("div", "font-size:12px;color:#94a3b8;margin-top:4px;", nextStep));
+          out.appendChild(card);
+          var det = document.createElement("details"); det.style.cssText = "margin:10px 0 4px;";
+          var cov = wuCore.ORDER.filter(function (k) { return res.stats[k]; }).map(function (k) { var s = res.stats[k]; return wuCore.TYPES[k].label + ": read " + s.read + " of " + s.listed + (s.cached ? " (" + s.cached + " cached)" : ""); }).join(" · ");
           var sm = el("summary", "cursor:pointer;color:#94a3b8;font-size:12px;", "What was scanned — " + cov + (res.notes && res.notes.length ? "  (" + res.notes.length + " details)" : ""));
           sm.title = "Click to see exactly what was read for each feature: how many items, which list was used, which data spaces, and any items that could not be read.";
           det.appendChild(sm);
           (res.notes || []).forEach(function (w) { det.appendChild(el("div", "color:#94a3b8;font-size:11px;margin:1px 0 1px 12px;", "ℹ " + w)); });
-          out.appendChild(det);
+          var wdet = null;
+          if (res.warnings.length) {
+            wdet = document.createElement("details"); wdet.style.cssText = "margin:10px 0 4px;border:1px solid #78350f;background:#1c1405;border-radius:8px;padding:2px 10px;";
+            var ws = el("summary", "cursor:pointer;color:#fbbf24;font-weight:700;padding:5px 0;", "▲ Not fully checked (" + res.warnings.length + ") — click to see what was missed");
+            ws.title = "Things that could not be read or listed completely. Anything listed here is NOT covered by the answer above.";
+            wdet.appendChild(ws);
+            res.warnings.forEach(function (w) { wdet.appendChild(el("div", "color:#fcd34d;font-size:12px;margin:3px 0;", "• " + w)); });
+            wdet.open = vd.level === "unknown" && !res.results.length;
+          }
+
           var lastT = "", conf = res.results.filter(function (r) { return !r.possible; }), poss = res.results.filter(function (r) { return r.possible; });
           function drawRows(list, host, openAll) {   // one accordion section per feature (Segments, Calculated Insights, …)
             var groups = [], gi = {};
@@ -26686,7 +26727,10 @@ processJSON();
               g.rows.forEach(function (r) {
                 var row = el("div", "padding:6px 8px;background:#111c33;border-radius:6px;margin-bottom:4px;");
                 var a = el("a", "color:#e2e8f0;font-weight:600;text-decoration:underline;", r.name); a.href = r.url; a.target = "_blank"; a.rel = "noopener"; a.title = "Open this " + r.typeLabel + " in a new tab";
-                row.appendChild(a); if (r.name !== r.id) row.appendChild(el("span", "color:#64748b;margin-left:8px;font-size:11px;", r.id));
+                row.appendChild(a); if (r.name !== r.id) row.appendChild(el("span", "color:#94a3b8;margin-left:8px;font-size:11px;", r.id));
+                if (r.space) { var sp = el("span", "margin-left:8px;font-size:10px;padding:1px 6px;border-radius:999px;background:#1e293b;color:#7dd3fc;", r.space); sp.title = "Data space this item belongs to"; row.appendChild(sp); }
+                var cp = el("a", "margin-left:8px;font-size:11px;color:#7dd3fc;cursor:pointer;", "Copy ID"); cp.title = "Copy this record's Id"; cp.setAttribute("role", "button"); cp.tabIndex = 0;
+                cp.onclick = function () { try { navigator.clipboard.writeText(r.id); cp.textContent = "Copied ✔"; setTimeout(function () { cp.textContent = "Copy ID"; }, 1200); } catch (e) {} }; row.appendChild(cp);
                 r.details.forEach(function (x) { row.appendChild(el("div", "color:#cbd5e1;font-size:12px;", x)); });
                 d.appendChild(row);
               });
@@ -26704,22 +26748,26 @@ processJSON();
             var ps = el("summary", "cursor:pointer;color:#fbbf24;font-size:12px;font-weight:600;", "Possible — same field name, object not shown (" + poss.length + ")"); ps.title = "These places use a field with this exact name, but their definition does not mention the object you entered, so it may be a different object's field. Not confirmed."; pd.appendChild(ps);
             drawRows(poss, pd, true); out.appendChild(pd);
           }
+          if (wdet) out.appendChild(wdet);
+          out.appendChild(det);
         }
         go.onclick = function () {
           var types = wuCore.ORDER.filter(function (k) { return checks[k].checked; });
           var gen = ++_wuGen, form0 = { f: fIn.value, o: oIn.value };   // an older scan is cancelled the moment a newer one starts; only the newest may write results
-          _wuCancel = false; _wuRunning = true; go.disabled = true; fill.style.width = "0";   // previous results stay on screen until the new scan has something to show
+          _wuCancel = false; _wuRunning = true; go.disabled = true; fill.style.width = "0"; syncBtns();
+          var stale0 = _wuLast ? _wuLast.field : "";
+          if (_wuLast) { out.style.opacity = ".4"; status.textContent = "Scanning… the results below are from the PREVIOUS scan (" + _wuLast.field + ")"; }   // previous results stay on screen until the new scan has something to show
           _wuForm = null;
           status.textContent = "Reading data spaces…";
           wuLoadSpaces().catch(function () { return []; }).then(function (sl) { if (gen !== _wuGen) return null; return wuCore.scan({ field: fIn.value, object: oIn.value, dataSpace: (dIn.value.trim() === "__all__") ? "" : dIn.value.trim(), mapSpace: (_auraSniff && _auraSniff.dataSpace) || "", allSpaces: Array.prototype.map.call(dsSel.options, function (o) { return o.value; }).concat((sl || []).map(function (d) { return d.name; })).filter(function (v, i, a) { return v && !/^__/.test(v) && a.indexOf(v) === i; }), types: types, isCancelled: function () { return _wuCancel || gen !== _wuGen; },
-            onProgress: function (p) { status.textContent = wuCore.TYPES[p.type].label + " — " + p.phase + (p.total ? " " + p.done + "/" + p.total : ""); wuPillUpdate("scanning " + status.textContent); fill.style.width = (p.total ? Math.round(p.done / p.total * 100) : 0) + "%"; } }); })
+            onProgress: function (p) { status.textContent = wuCore.TYPES[p.type].label + " — " + p.phase + (p.total ? " " + p.done + "/" + p.total : "") + (stale0 ? "  ·  results below are from the PREVIOUS scan (" + stale0 + ")" : ""); wuPillUpdate("scanning " + status.textContent); fill.style.width = (p.total ? Math.round(p.done / p.total * 100) : 0) + "%"; } }); })
             .then(function (res) {
               if (gen !== _wuGen || !res) return;   // superseded by a newer scan or a close — do not touch state
               if (res.cancelled && !res.results.length && _wuLast) { status.textContent = "Cancelled — your previous results are kept below."; return; }
               _wuLast = res; _wuForm = form0;
               status.textContent = res.cancelled ? "Cancelled — partial result below." : "Done."; fill.style.width = "100%"; render(res); },
               function (e) { if (gen !== _wuGen) return; status.textContent = "Error: " + (e && e.message || e) + (_wuLast ? " — previous results are kept below." : ""); })
-            .then(function () { if (gen !== _wuGen) return; _wuRunning = false; go.disabled = false; if (_wuPill) wuPillUpdate(_wuLast ? "results ready (" + _wuLast.results.length + ")" : "finished"); });
+            .then(function () { if (gen !== _wuGen) return; _wuRunning = false; go.disabled = false; out.style.opacity = "1"; syncBtns(); if (_wuPill) wuPillUpdate(_wuLast ? "results ready (" + _wuLast.results.length + ")" : "finished"); });
         };
         if (_wuLast) {   // reopened after the window was removed (page change): show the last scan again instead of an empty panel
           if (_wuForm) { fIn.value = _wuForm.f; oIn.value = _wuForm.o; }
