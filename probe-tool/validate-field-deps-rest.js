@@ -8,7 +8,7 @@
  *        node validate-field-deps-rest.js --org <alias> --field BirthDt__c [--tool-file tool-names.txt] [--space <dataSpace>] [--par 6] [--api v67.0]
  * tool-names.txt = the Name column of the tool's Excel export, one per line.
  */
-const { execFileSync } = require("child_process"), fs = require("fs");
+const { execFileSync, exec } = require("child_process"), fs = require("fs");
 const A = process.argv.slice(2), arg = (n, d) => { const i = A.indexOf("--" + n); return i >= 0 ? A[i + 1] : d; };
 const ORG = arg("org"), FIELD = arg("field"), ONLY_SPACE = arg("space", ""), VER = arg("api", "v67.0"), TF = arg("tool-file", ""), PAR = Math.max(1, +arg("par", 6)), DMO = arg("dmo", "");
 if (!ORG || !FIELD) { console.error("Usage: node validate-field-deps-rest.js --org <alias> --field <FieldApiName> [--tool-file names.txt] [--space <dataSpace>] [--dmo <DmoApiName e.g. TDI_Individual__dlm>] [--par 6]"); process.exit(1); }
@@ -16,6 +16,8 @@ const esc = FIELD.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), wordRe = new RegExp("(
 const win = process.platform === "win32";
 function sf(args) { return win ? execFileSync("sf.cmd", args.map(a => /[\s"&|<>^]/.test(a) ? JSON.stringify(a) : a), { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, shell: true }) : execFileSync("sf", args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }); }
 function parseJson(out) { const i = out.indexOf("{"), j = out.indexOf("["); const k = i < 0 ? j : j < 0 ? i : Math.min(i, j); return JSON.parse(out.slice(k)); }
+const q = a => (/[\s"&|<>^]/.test(a) ? JSON.stringify(a) : a);
+function sfAsync(args) { return new Promise((res, rej) => exec((win ? "sf.cmd " : "sf ") + args.map(q).join(" "), { maxBuffer: 256 * 1024 * 1024 }, (e, so, se) => e ? rej(new Error(String(se || e.message).replace(/Warning:[^\n]*beta[^\n]*\n?/g, "").trim().slice(0, 300))) : res(so))); }
 let TOKEN = "", INST = "", MODE = "fetch";
 function login() {
   try { const r = parseJson(sf(["org", "display", "--target-org", ORG, "--json"])).result; TOKEN = r.accessToken; INST = r.instanceUrl; if (!TOKEN || !INST) throw new Error("no accessToken/instanceUrl returned"); }
@@ -26,7 +28,7 @@ async function get(path) {
     const r = await fetch(INST + path, { headers: { Authorization: "Bearer " + TOKEN, Accept: "application/json" } });
     const t = await r.text(); if (!r.ok) throw new Error("HTTP " + r.status + " " + t.slice(0, 160).replace(/\s+/g, " ")); return JSON.parse(t);
   }
-  return parseJson(sf(["api", "request", "rest", path, "--target-org", ORG]));
+  return parseJson(await sfAsync(["api", "request", "rest", path, "--target-org", ORG]));
 }
 async function pool(items, fn, n) { const out = new Array(items.length); let i = 0; await Promise.all(Array.from({ length: n }, async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k], k); } })); return out; }
 const base = "/services/data/" + VER + "/ssot/";
@@ -46,8 +48,8 @@ async function listAll(seg, sizeParam, space) {
 }
 (async () => {
   login();
-  try { await get(base + "data-spaces?limit=1"); } catch (e) { if (/fetch failed|ENOTFOUND|ECONN|ETIMEDOUT|EAI_AGAIN|certificate/i.test(String(e.message || e) + String(e.cause || ""))) { MODE = "sf"; console.log("(direct network call blocked here — falling back to slower `sf api request`)"); } }
-  console.log("Org " + ORG + " · API " + VER + " · mode " + MODE + " · parallel " + (MODE === "fetch" ? PAR : 1));
+  try { await get(base + "data-spaces?limit=1"); } catch (e) { if (/fetch failed|ENOTFOUND|ECONN|ETIMEDOUT|EAI_AGAIN|certificate|HTTP 40[13]|INVALID_AUTH/i.test(String(e.message || e) + String(e.cause || ""))) { MODE = "sf"; console.log("(direct call not accepted here [" + String(e.message || e).slice(0, 60) + "] — using `sf api request` instead, run in parallel)"); } }
+  console.log("Org " + ORG + " · API " + VER + " · mode " + MODE + " · parallel " + PAR);
   let spaces = [];
   try { spaces = items(await get(base + "data-spaces?limit=200")).map(s => s.name || s.apiName || s.developerName || s.id).filter(Boolean); } catch (e) { console.log("!! could not list data spaces (" + String(e.message || e).slice(0, 100) + ") — only the default space will be checked for segments/CIs"); }
   if (ONLY_SPACE) spaces = [ONLY_SPACE]; if (!spaces.length) spaces = ["default"];
@@ -67,7 +69,7 @@ async function listAll(seg, sizeParam, space) {
       try { txt = JSON.stringify(await get(base + seg + "/" + encodeURIComponent(dkey(it) || id))); read++; } catch (e) { try { txt = JSON.stringify(await get(base + seg + "/" + encodeURIComponent(id))); read++; } catch (e2) { failed++; if (errs.length < 3) errs.push(nm(it) + ": " + String(e2.message || e2).slice(0, 100)); txt = JSON.stringify(it); } }
       if (wordRe.test(txt.replace(/\\+"/g, '"'))) { hit++; found.push({ type: label, name: nm(it), id, space: it.__space || "" }); }
       if (++done % 10 === 0 || done === list.length) process.stdout.write("\r  " + label + " " + done + "/" + list.length + "   ");
-    }, MODE === "fetch" ? PAR : 1);
+    }, PAR);
     console.log("\r" + label.padEnd(20) + " listed " + String(list.length).padStart(4) + "  read " + String(read).padStart(4) + "  failed " + failed + "  uses " + FIELD + ": " + hit + "          ");
     if (failed) notes.push(label + ": " + failed + " definitions could not be read (" + errs.join(" | ") + ")");
   }
