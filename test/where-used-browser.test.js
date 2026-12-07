@@ -59,10 +59,13 @@ function act(a) {
   const send = (method, params) => new Promise(r => { const i = ++id; pend[i] = r; ws.send(JSON.stringify({ id: i, method, params })); });
   const ev = async e => { const x = (await send("Runtime.evaluate", { expression: e, returnByValue: true, awaitPromise: true })).result; if (x.exceptionDetails) return "EXC:" + JSON.stringify(x.exceptionDetails.exception && x.exceptionDetails.exception.description || x.exceptionDetails.text); return x.result.value; };
   const sleep = ms => new Promise(r => setTimeout(r, ms));
-  await send("Page.enable"); await send("Page.navigate", { url: "http://127.0.0.1:" + srv.address().port + "/" }); for (let i = 0; i < 30; i++) { await sleep(150); if (await ev("typeof window.__dcWhereUsed") === "object") break; }
+  await send("Page.enable"); await send("Page.navigate", { url: "http://127.0.0.1:" + srv.address().port + "/#standard-DataModel&c__objectApiName=Obj__dlm" }); for (let i = 0; i < 30; i++) { await sleep(150); if (await ev("typeof window.__dcWhereUsed") === "object") break; }
   try {
     const tw = await ev("typeof window.__dcWhereUsed"); ok("dev build exposes the where-used feature", tw === "object", tw + " / " + await ev("location.href+' '+document.readyState+' '+typeof window.__DC_DECOR__"));
-    ok("floating ? button is present", await ev("!!document.getElementById('dc-wu-fab')"));
+    ok("Field Dependencies button is present on a DMO page", await ev("!!document.getElementById('dc-wu-fab') && document.getElementById('dc-wu-fab').textContent=='Field Dependencies'"));
+    await ev("document.getElementById('dc-wu-fab').click()"); await sleep(200);
+    ok("opened from a DMO detail page: object box is prefilled with that DMO", await ev("[...document.querySelectorAll('#dc-wu-panel input')].some(i=>i.value==='Obj__dlm')"));
+    ok("panel is titled Field Dependencies", /Field Dependencies/.test(await ev("document.getElementById('dc-wu-panel').innerText")));
     // the page makes one ordinary aura call (as Salesforce does) -> hook copies the session
     await ev("fetch('/aura?r=1',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'message='+encodeURIComponent(JSON.stringify({actions:[]}))+'&aura.context='+encodeURIComponent('{\"mode\":\"PROD\"}')+'&aura.pageURI=%2Flightning&aura.token=tok123'})");
     await sleep(150);
@@ -105,6 +108,9 @@ function act(a) {
     const r1 = JSON.parse(await ev("JSON.stringify(document.getElementById('dc-wu-panel').getBoundingClientRect())"));
     ok("dragging the title bar moves the panel", Math.abs((r1.left - r0.left) - 60) < 3 && Math.abs((r1.top - r0.top) - 60) < 3, JSON.stringify([r0.left, r0.top, r1.left, r1.top]));
     ok("panel is resizable", await ev("getComputedStyle(document.getElementById('dc-wu-panel')).resize")==="both");
+    // ---- leaving the DMO pages: the button must not be there (the inspector also resets on every URL change)
+    await ev("history.pushState(null,'','/lightning/n/standard-Segment')"); await sleep(1500);
+    ok("button is NOT shown on a non-DMO Data Cloud page", await ev("!document.getElementById('dc-wu-fab')"));
     // ---- inspector turned off
     await ev("window.__DC_DECOR__.teardown()");
     ok("turning the inspector off removes the panel and the ? button", await ev("!document.getElementById('dc-wu-panel') && !document.getElementById('dc-wu-fab')"));

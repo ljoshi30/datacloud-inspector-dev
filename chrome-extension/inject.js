@@ -25810,7 +25810,7 @@ processJSON();
     // worker writes the doc server-side. Used ONLY after we've LEARNED this org blocks the silent write
     // (so permissive orgs never see a tab). window.open must fire synchronously on the click gesture.
     var PING_ENABLED  = true;      // LIVE — silent Firestore write (no tab). Opt-out + per-feature/day throttle still apply.
-    var PING_VERSION  = "1.2.752"; // replaced per build by build.js (coarse, not identifying)
+    var PING_VERSION  = "1.2.753"; // replaced per build by build.js (coarse, not identifying)
     // Which build is this ping coming from? Public build keeps "public"; the @strip block below
     // overrides it to "dev" ONLY in the full/dev build (strip removes the override for public).
     var PING_BUILD    = "public";
@@ -26531,7 +26531,7 @@ processJSON();
         return rows.map(function (r) { return r.join("\t"); }).join("\n");
       }
       function wuOpen(field, obj) {
-        if (_wuPanel) { _wuPanel.style.display = "flex"; if (field) _wuPanel.__set(field, obj); return; }
+        if (_wuPanel) { _wuPanel.style.display = "flex"; if (field || obj) _wuPanel.__set(field, obj); return; }
         // A floating window, NOT a modal: no backdrop (the Salesforce page behind stays fully usable), drag by the title bar,
         // resize from the bottom-right corner, results scroll inside. It is removed when the inspector is turned off (see close below).
         var ov = el("div", "position:fixed;top:70px;left:max(8px,calc(50vw - 380px));width:min(760px,96vw);height:min(72vh,900px);min-width:420px;min-height:280px;max-width:98vw;max-height:96vh;resize:both;overflow:hidden;z-index:2147483646;border-radius:14px;box-shadow:0 18px 48px rgba(0,0,0,.55);display:flex;font:13px/1.45 -apple-system,sans-serif;");
@@ -26546,7 +26546,7 @@ processJSON();
           function up() { document.removeEventListener("mousemove", mv, true); document.removeEventListener("mouseup", up, true); }
           document.addEventListener("mousemove", mv, true); document.addEventListener("mouseup", up, true); ev.preventDefault();
         });
-        head.appendChild(el("div", "font-weight:700;font-size:15px;", "Where is this used?  (read-only)"));
+        head.appendChild(el("div", "font-weight:700;font-size:15px;", "Field Dependencies  (read-only)"));
         var x = el("button", "border:none;background:none;color:#94a3b8;font-size:20px;cursor:pointer;", "×"); x.title = "Close"; x.onclick = function () { _wuCancel = true; ov.style.display = "none"; };
         head.appendChild(x); box.appendChild(head);
         var form = el("div", "padding:12px 16px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;");
@@ -26579,7 +26579,7 @@ processJSON();
         var bar = el("div", "margin:0 16px 8px;height:4px;background:#1e293b;border-radius:2px;overflow:hidden;"), fill = el("div", "height:100%;width:0;background:#22c55e;transition:width .2s;"); bar.appendChild(fill);
         var out = el("div", "padding:0 16px 14px;overflow:auto;flex:1 1 auto;min-height:0;");
         box.appendChild(status); box.appendChild(bar); box.appendChild(out); ov.appendChild(box); document.body.appendChild(ov);
-        ov.__set = function (f, o) { fIn.value = f || ""; oIn.value = o || ""; };
+        ov.__set = function (f, o) { if (f) fIn.value = f; if (o) oIn.value = o; };
         _wuPanel = ov;
         cancel.onclick = function () { _wuCancel = true; status.textContent = "Cancelling…"; };
         clr.onclick = function () { Object.keys(_wuStore).forEach(function (k) { delete _wuStore[k]; }); status.textContent = "Cache cleared."; };
@@ -26634,22 +26634,30 @@ processJSON();
               function (e) { status.textContent = "Error: " + (e && e.message || e); })
             .then(function () { go.disabled = false; });
         };
-        if (field) _wuPanel.__set(field, obj);
+        if (field || obj) _wuPanel.__set(field, obj);
       }
       function wuClose() {   // inspector turned off → stop any scan and remove the panel + its button
         _wuCancel = true;
         try { var p = document.getElementById("dc-wu-panel"); if (p) p.remove(); } catch (e) {}
         try { var f = document.getElementById("dc-wu-fab"); if (f) f.remove(); } catch (e) {}
+        try { clearInterval(_wuPoll); } catch (e) {}
         _wuPanel = null;
       }
       window.__dcWhereUsed = { open: wuOpen, core: wuCore, cache: _wuStore, close: wuClose };
+      // Field Dependencies lives ONLY on Data Model (DMO) pages: the DMO list, a single DMO, its graph — not on every Data Cloud page.
+      /* WU-PAGE-BEGIN */
+      function wuOnDmoPage(h) { h = String(h || ""); return /standard-DataModel(?![A-Za-z])/i.test(h) || /\/r\/DataModelObject\//i.test(h); }
+      function wuDmoFromUrl(h) { var m = /[?&#]c__objectApiName=([^&#]+)/i.exec(String(h || "")); try { return m ? decodeURIComponent(m[1]) : ""; } catch (e) { return m ? m[1] : ""; } }
+      /* WU-PAGE-END */
       function wuFab() {
-        if (document.getElementById("dc-wu-fab") || !document.body) return;
-        var b = el("button", "position:fixed;bottom:24px;left:76px;z-index:2147483645;width:44px;height:44px;border-radius:50%;border:none;cursor:pointer;background:linear-gradient(135deg,#f59e0b,#b45309);box-shadow:0 4px 18px rgba(180,83,9,.5);color:#fff;font:700 18px sans-serif;", "?");
-        b.id = "dc-wu-fab"; b.title = "Where is this field used? (segments, IR, CIs, activations, mappings)"; b.onclick = function () { wuOpen(); };
+        var on = wuOnDmoPage(location.href), f = document.getElementById("dc-wu-fab"), p = document.getElementById("dc-wu-panel");
+        if (!on) { if (f) f.remove(); if (p && p.style.display !== "none") p.style.display = "none"; return; }   // left the DMO pages → button gone, panel tucked away
+        if (f || !document.body) return;
+        var b = el("button", "position:fixed;bottom:24px;left:76px;z-index:2147483645;height:38px;padding:0 16px;border-radius:19px;border:none;cursor:pointer;background:linear-gradient(135deg,#f59e0b,#b45309);box-shadow:0 4px 18px rgba(180,83,9,.5);color:#fff;font:700 13px sans-serif;", "Field Dependencies");
+        b.id = "dc-wu-fab"; b.title = "Where is this field used? Search segments, identity resolution, calculated insights, activations and data stream mappings"; b.onclick = function () { wuOpen("", wuDmoFromUrl(location.href)); };
         document.body.appendChild(b);
       }
-      wuFab();
+      wuFab(); var _wuPoll = setInterval(function () { try { wuFab(); } catch (e) {} }, 1000);
       try { installAuraSniffer(); } catch (e) {}   // start collecting the session as soon as the tool loads
     } catch (e) {}
   })();
