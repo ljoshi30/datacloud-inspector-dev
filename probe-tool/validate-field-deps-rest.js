@@ -16,7 +16,9 @@ const ORG = arg("org"), FIELD = arg("field"), SPACE = arg("space", ""), VER = ar
 if (!ORG || !FIELD) { console.error("Usage: node validate-field-deps-rest.js --org <alias> --field <FieldApiName> [--tool-file names.txt] [--space <dataSpaceApiName>] [--api v67.0]"); process.exit(1); }
 const esc = FIELD.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), wordRe = new RegExp("(^|[^A-Za-z0-9_])" + esc + "($|[^A-Za-z0-9_])", "i");
 function get(path) {
-  const out = execFileSync("sf", ["api", "request", "rest", path, "--target-org", ORG], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  const win = process.platform === "win32";   // on Windows the CLI is sf.cmd and needs a shell
+  const out = win ? execFileSync("sf.cmd", ["api", "request", "rest", JSON.stringify(path), "--target-org", ORG], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, shell: true })
+                  : execFileSync("sf", ["api", "request", "rest", path, "--target-org", ORG], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
   const i = out.indexOf("{"), j = out.indexOf("["); const k = i < 0 ? j : j < 0 ? i : Math.min(i, j);
   return JSON.parse(out.slice(k));
 }
@@ -26,6 +28,7 @@ function items(r) { if (Array.isArray(r)) return r; let best = []; (function w(o
 const nm = o => o.label || o.displayName || o.name || o.apiName || o.developerName || o.id;
 const key = o => o.apiName || o.developerName || o.name || o.id || o.recordId;
 (async () => {
+  try { get(base + "segments?batchSize=1"); } catch (e) { const m = String(e.message || e); if (/ENOENT|not recognized|not found/i.test(m)) { console.error("Cannot run the Salesforce CLI (sf). Check: sf --version  — and that this terminal can run it. Details: " + m.split("\n")[0]); process.exit(2); } }
   const found = [], notes = [];
   for (const [label, seg] of TYPES) {
     let list = [], url = base + seg + (SPACE ? "?dataspace=" + encodeURIComponent(SPACE) : ""), pages = 0, err = "";
