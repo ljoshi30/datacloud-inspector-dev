@@ -10,8 +10,8 @@
  */
 const { execFileSync } = require("child_process"), fs = require("fs");
 const A = process.argv.slice(2), arg = (n, d) => { const i = A.indexOf("--" + n); return i >= 0 ? A[i + 1] : d; };
-const ORG = arg("org"), FIELD = arg("field"), ONLY_SPACE = arg("space", ""), VER = arg("api", "v67.0"), TF = arg("tool-file", ""), PAR = Math.max(1, +arg("par", 6));
-if (!ORG || !FIELD) { console.error("Usage: node validate-field-deps-rest.js --org <alias> --field <FieldApiName> [--tool-file names.txt] [--space <dataSpace>] [--par 6]"); process.exit(1); }
+const ORG = arg("org"), FIELD = arg("field"), ONLY_SPACE = arg("space", ""), VER = arg("api", "v67.0"), TF = arg("tool-file", ""), PAR = Math.max(1, +arg("par", 6)), DMO = arg("dmo", "");
+if (!ORG || !FIELD) { console.error("Usage: node validate-field-deps-rest.js --org <alias> --field <FieldApiName> [--tool-file names.txt] [--space <dataSpace>] [--dmo <DmoApiName e.g. TDI_Individual__dlm>] [--par 6]"); process.exit(1); }
 const esc = FIELD.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), wordRe = new RegExp("(^|[^A-Za-z0-9_])" + esc + "($|[^A-Za-z0-9_])", "i");
 const win = process.platform === "win32";
 function sf(args) { return win ? execFileSync("sf.cmd", args.map(a => /[\s"&|<>^]/.test(a) ? JSON.stringify(a) : a), { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, shell: true }) : execFileSync("sf", args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }); }
@@ -70,6 +70,17 @@ async function listAll(seg, sizeParam, space) {
     }, MODE === "fetch" ? PAR : 1);
     console.log("\r" + label.padEnd(20) + " listed " + String(list.length).padStart(4) + "  read " + String(read).padStart(4) + "  failed " + failed + "  uses " + FIELD + ": " + hit + "          ");
     if (failed) notes.push(label + ": " + failed + " definitions could not be read (" + errs.join(" | ") + ")");
+  }
+  if (DMO) {   // documented, DATA-SPACE-SPECIFIC: DLO->DMO field mappings of this DMO in each data space
+    let tot = 0, bad = 0;
+    for (const sp of spaces) {
+      try { const txt = JSON.stringify(await get(base + "data-model-object-mappings?dmoDeveloperName=" + encodeURIComponent(DMO) + "&dataspace=" + encodeURIComponent(sp)));
+        const maps = items(JSON.parse(txt)); tot += maps.length;
+        maps.forEach(m => { const t = JSON.stringify(m).replace(/\\+"/g, '"'); if (wordRe.test(t)) found.push({ type: "DMO field mapping", name: (m.sourceEntityDeveloperName || m.dloDeveloperName || m.developerName || m.name || m.id || "mapping") + " -> " + DMO, id: m.id || m.developerName || "", space: sp }); });
+        if (!maps.length && wordRe.test(txt)) found.push({ type: "DMO field mapping", name: "(mapping response) -> " + DMO, id: "", space: sp });
+      } catch (e) { bad++; notes.push("DMO mappings [" + sp + "]: " + String(e.message || e).slice(0, 120)); }
+    }
+    console.log("DMO field mappings".padEnd(20) + " data spaces checked " + (spaces.length - bad) + " of " + spaces.length + "  mappings read " + tot);
   }
   console.log("\nDocumented-API result — places that mention " + FIELD + ": " + found.length);
   found.forEach(f => console.log("  [" + f.type + "] " + f.name + (f.space ? "  (space: " + f.space + ")" : "")));
