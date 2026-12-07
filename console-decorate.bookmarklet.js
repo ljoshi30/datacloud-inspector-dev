@@ -26144,7 +26144,8 @@ processJSON();
         })();
       });
     }
-    function listIds(t, warnings, notes, spaceOf) {
+    function listIds(t, warnings, notes, spaceOf, stopFn) {
+      var halted = function () { return !!(stopFn && stopFn()); }, listTotal = null, truncated = false;
       var all = {}, idRe = new RegExp("^" + t.prefix + "[A-Za-z0-9]{12,15}$");
       function spacesIn(rv) {   // {id: data space name} for the rows that say which data space they belong to
         var out = {};
@@ -26164,16 +26165,20 @@ processJSON();
         return out;
       }
       function page(filter, offset) {
+        if (halted()) return Promise.resolve();
         return env.call(D.items, { filterName: filter, entityName: t.entity, pageSize: PAGE, layoutType: (filter === "__Recent" ? "SEARCH" : "LIST"), sortBy: null, getCount: false, enableRowActions: false, offset: offset }).then(function (r) {   // LIST + the view name is exactly what the list page itself sends (SEARCH ignores the view)
           if (r.state !== "SUCCESS") throw new Error(errMsg(r));
           var h = harvest(r.returnValue, t.prefix), fresh = 0, n = Object.keys(h).length;
           Object.keys(h).forEach(function (id) { if (!(id in all)) { all[id] = h[id]; fresh++; } else if (!all[id] && h[id]) all[id] = h[id]; });
-          if (!fresh || !n || offset + n >= PAGE_CAP) return;   // keep going until a page adds nothing new — the server may return fewer rows per page than we ask for
+          if (offset + n >= PAGE_CAP && n && fresh) { truncated = true; return; }
+          if (!fresh || !n) return;   // keep going until a page adds nothing new — the server may return fewer rows per page than we ask for
           return page(filter, offset + n);
         });
       }
       function keyOf(rv, key, type) { var v; (function walk(o, d) { if (v !== undefined || !o || typeof o !== "object" || d > 6) return; if (!Array.isArray(o) && typeof o[key] === type) { v = o[key]; return; } for (var k in o) walk(o[k], d + 1); })(rv, 0); return v; }
-      function pageR(filter, token, fields, n) {   // Salesforce's own list API (the one its list pages use): follows nextPageToken until the list ends
+      function pageR(filter, token, fields, n, seenTok) {   // Salesforce's own list API (the one its list pages use): follows nextPageToken until the list ends
+        if (halted()) return Promise.resolve();
+        seenTok = seenTok || {};
         var q = { fields: fields, pageSize: PAGE }; if (token) q.pageToken = token;
         return env.call(D.rlbn, { objectApiName: t.entity, listViewApiName: filter, listRecordsQuery: q }).then(function (r) {
           if (r.state !== "SUCCESS") throw new Error(errMsg(r));
@@ -26181,9 +26186,11 @@ processJSON();
           Object.keys(h).forEach(function (id) { if (!(id in all)) { all[id] = h[id]; fresh++; } else if (!all[id] && h[id]) all[id] = h[id]; });
           if (spaceOf) { var sp = spacesIn(r.returnValue); Object.keys(sp).forEach(function (id) { spaceOf[id] = sp[id]; }); }
           var next = keyOf(r.returnValue, "nextPageToken", "string");
-          if (n === 0 && notes) { var tot = keyOf(r.returnValue, "count", "number"); if (tot != null) notes.push(t.label + " — list view \"" + filter + "\" reports " + tot + " in total"); }
-          if (!next || !fresh || n >= 80) return;
-          return pageR(filter, next, fields, n + 1);
+          if (n === 0) { var tot = keyOf(r.returnValue, "count", "number"); if (tot != null) { listTotal = Math.max(listTotal || 0, tot); if (notes) notes.push(t.label + " — list view \"" + filter + "\" reports " + tot + " in total"); } }
+          if (!next || seenTok[next]) return;   // a page that adds nothing new is NOT the end — only a missing / repeated token is
+          if (n >= 400) { truncated = true; return; }
+          seenTok[next] = 1;
+          return pageR(filter, next, fields, n + 1, seenTok);
         });
       }
       function listVia(f) {   // standard list API first (honours the list view); the older getItems call only if that fails
@@ -26198,6 +26205,10 @@ processJSON();
             var n = Object.keys(all).length;
             if (notes && n) notes.push(t.label + " — list \"" + f + "\": " + viaA + " rows through the list page's own call" + (errA ? " (failed)" : "") + ", +" + Math.max(0, viaB) + " more from the second list call" + (errB ? " (failed)" : ""));
             if (!n && (errA || errB)) throw errB || errA;
+            if (!halted() && warnings) {
+              if (truncated) warnings.push(t.label + ": the list \"" + f + "\" is longer than this tool reads (" + n + " items read) — items beyond that are NOT covered.");
+              else if (listTotal != null && n < listTotal) warnings.push(t.label + ": list \"" + f + "\" reports " + listTotal + " items but only " + n + " could be listed — the rest are NOT covered.");
+            }
           });
       }
       function viewsOf(rv) {   // every list view the page knows for this object: {apiName,label}
@@ -26212,7 +26223,7 @@ processJSON();
       }
       var merged = {}, fullFrom = [], idx = 0, lastErr = null, queue = [];
       function tryNext() {
-        if (idx >= queue.length) return Promise.resolve();
+        if (idx >= queue.length || halted()) return Promise.resolve();
         var f = queue[idx++]; all = {};
         return listVia(f).then(function () {
           var n = Object.keys(all).length;
@@ -26257,7 +26268,7 @@ processJSON();
         p = (function tryV() {
           var call = vi < 0 ? env.call(D.rwf, { recordId: id, fields: ["MarketSegment.IncludeCriteria", "MarketSegment.ExcludeCriteria"] }) : env.call(D.gvp, { recordDescriptor: variants[vi] });
           return call.then(function (r) {
-            var ok = r.state === "SUCCESS" && /includecriteria/i.test(JSON.stringify(r.returnValue) || "");
+            var ok = r.state === "SUCCESS" && /(include|exclude)criteria"\s*:\s*(?!null\b|""|\{\s*"value"\s*:\s*null)/i.test((JSON.stringify(r.returnValue) || "").replace(/\\/g, ""));   // criteria must be PRESENT with a value, not just echoed as null
             if (!ok) { if (++vi < variants.length) return tryV(); throw new Error(r.state === "SUCCESS" ? "criteria not in response (" + Object.keys(r.returnValue && typeof r.returnValue === "object" ? r.returnValue : {}).slice(0, 8).join(",") + "; " + (JSON.stringify(r.returnValue) || "").length + " bytes)" : errMsg(r)); }
             return { parts: [{ tag: "segment criteria", tokens: tokensOf(r.returnValue) }] };
           });
@@ -26305,9 +26316,9 @@ processJSON();
             ]).then(function (rs) { if (rs[2].state !== "SUCCESS") throw new Error(errMsg(rs[2])); return rs[2]; });
           }).then(function (r) { return { sp: sp, maps: mappingTriples(r.returnValue) }; });
         }
-        var okAny = false, firstErr = null, merged = [], seenM = {}, perSpace = {};
+        var okAny = false, firstErr = null, merged = [], seenM = {}, perSpace = {}, ownList = [];
         var spacesP = env.call(D.dmi, { recordId: id }).then(function (r) { return r.state === "SUCCESS" ? ownSpaces(r.returnValue) : []; }, function () { return []; }).then(function (own) {
-          ctx.own = ctx.own || {}; own.forEach(function (x) { ctx.own[x] = (ctx.own[x] || 0) + 1; });
+          ownList = own.slice(); ctx.own = ctx.own || {}; own.forEach(function (x) { ctx.own[x] = (ctx.own[x] || 0) + 1; });
           var l = own.slice(), lc = {}; l.forEach(function (x) { lc[x.toLowerCase()] = 1; });
           baseSpaces.forEach(function (x) { if (!lc[x.toLowerCase()]) { lc[x.toLowerCase()] = 1; l.push(x); } });
           return l;
@@ -26323,16 +26334,18 @@ processJSON();
           if (!okAny) throw firstErr || new Error("no data space could be read");
           ctx.perSpace = ctx.perSpace || {};
           Object.keys(perSpace).forEach(function (sp) { var c = ctx.perSpace[sp] = ctx.perSpace[sp] || { streams: 0, withMaps: 0, failed: 0 }; if (perSpace[sp] < 0) c.failed++; else { c.streams++; if (perSpace[sp] > 0) c.withMaps++; } });
-          return { maps: merged };
+          var ownFailed = (ownList || []).some(function (x) { return perSpace[x] === -1; });
+          return { maps: merged, partial: ownFailed };
         });
       }
-      return p.then(function (e) { e.at = env.now(); env.store[key] = e; return e; });
+      return p.then(function (e) { e.at = env.now(); if (!e.partial) env.store[key] = e; return e; });   // a partly read definition is never cached — it is re-read next time
     }
     function hitsOf(t, entry, field, obj) {   // → [detail strings]
       var f = field.toLowerCase(), o = (obj || "").toLowerCase(), out = [];
+      function nm(x) { return String(x || "").toLowerCase().replace(/^ssot__/, "").replace(/__(dlm|dll|dmo|dlo)$/, ""); }   // ssot__Individual__dlm and Individual__dlm are the same object
       if (entry.maps) {
         entry.maps.forEach(function (m) {
-          var s = m.sf.toLowerCase() === f && (!o || m.se.toLowerCase() === o), tg = m.tf.toLowerCase() === f && (!o || m.te.toLowerCase() === o);
+          var s = m.sf.toLowerCase() === f && (!o || nm(m.se) === nm(o)), tg = m.tf.toLowerCase() === f && (!o || nm(m.te) === nm(o));
           if (s || tg) out.push("Source " + m.se + "." + m.sf + "  →  Target " + m.te + "." + m.tf);
         });
         return out;
@@ -26345,6 +26358,8 @@ processJSON();
     }
     function scan(opts) {
       var field = String(opts.field || "").trim(), obj = String(opts.object || "").trim();
+      if (field.indexOf(".") > 0) { var fp = field.split("."); field = fp.pop(); if (!obj) obj = fp.pop(); }   // "Object.Field" pasted → split
+      if (field && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(field)) return Promise.reject(new Error("\"" + field + "\" is not a valid field API name (letters, digits and underscores only, e.g. Email__c)."));
       var want = (opts.types && opts.types.length ? opts.types : ORDER).filter(function (k) { return TYPES[k]; });
       var stop = opts.isCancelled || function () { return false; }, prog = opts.onProgress || function () {};
       var results = [], warnings = [], notes = [], stats = {}, segIds = null, spaceBy = { segment: {}, ir: {}, ci: {}, activation: {}, mapping: {} };
@@ -26362,32 +26377,37 @@ processJSON();
       var needSeg = want.indexOf("segment") >= 0 || want.indexOf("activation") >= 0;
       function ensureSegs() {
         if (segIds) return Promise.resolve(segIds);
-        return listIds(TYPES.segment, warnings, notes, spaceBy.segment).then(function (m) { segIds = m; return m; });
+        return listIds(TYPES.segment, warnings, notes, spaceBy.segment, stop).then(function (m) { segIds = m; return m; });
       }
       function runType(k) {
         var t = TYPES[k], st = stats[k] = { listed: 0, read: 0, failed: 0, cached: 0, errors: [] };
         var idsP;
         if (k === "activation") {   // list activations directly (standard list API) AND via each segment's history; union of both
-          var direct = {}, directP = listIds(t, warnings, notes, spaceBy.activation).then(function (m) { direct = m || {}; }, function () {});
+          var direct = {}, directErr = null, directP = listIds(t, warnings, notes, spaceBy.activation, stop).then(function (m) { direct = m || {}; }, function (e) { directErr = e; });
           idsP = directP.then(ensureSegs).then(function (segs) {
             var acts = {}, ids = keepSpace("segment", Object.keys(segs), true);
             prog({ type: k, phase: "finding activations", done: 0, total: ids.length });
-            var d = 0, histOk = 0, histBad = 0, histErr = "";
+            var d = 0, histOk = 0, histBad = 0, histErr = "", histFull = 0;
             return pool(ids, function (sid) {
               return env.call(D.actHist, { MarketSegmentActivationsHistoryUiRequest: { marketSegmentId: sid, pageSize: 35, pageToken: null, page: 1 } }).then(function (r) {
                 if (r.state !== "SUCCESS") { histBad++; if (!histErr) histErr = errMsg(r); } else histOk++;
-                if (r.state === "SUCCESS") { var h = harvest(r.returnValue, "85R"); Object.keys(h).forEach(function (a) { if (spaceBy.activation[a] == null && spaceBy.segment[sid] != null) spaceBy.activation[a] = spaceBy.segment[sid]; if (!acts[a] || !acts[a] && h[a]) acts[a] = h[a]; }); }
+                if (r.state === "SUCCESS") { var h = harvest(r.returnValue, "85R"); if (Object.keys(h).length >= 35) histFull++; Object.keys(h).forEach(function (a) { if (spaceBy.activation[a] == null && spaceBy.segment[sid] != null) spaceBy.activation[a] = spaceBy.segment[sid]; if (!acts[a] || !acts[a] && h[a]) acts[a] = h[a]; }); }
               }).then(function () { prog({ type: k, phase: "finding activations", done: ++d, total: ids.length }); });
             }, stop).then(function () {
               var viaHist = Object.keys(acts).length;
               Object.keys(direct).forEach(function (a) { if (!(a in acts) || (!acts[a] && direct[a])) acts[a] = direct[a]; });
               notes.push("Activations — " + Object.keys(direct).length + " from the All list, " + viaHist + " through the history of " + ids.length + " segments (" + histOk + " answered, " + histBad + " failed); " + Object.keys(acts).length + " in total.");
-              if (!Object.keys(acts).length) warnings.push("Activations: asked " + ids.length + " segments for their activations — " + histOk + " answered with none, " + histBad + " failed" + (histErr ? " (" + histErr + ")" : "") + ". " + (histBad ? "Result UNKNOWN." : "So no activation exists on these segments."));
+              var directGood = !directErr && Object.keys(direct).length > 0;
+              if (!stop()) {
+                if (histBad && !directGood) warnings.push("Activations: the history of " + histBad + " of " + ids.length + " segments could not be read" + (histErr ? " (" + histErr + ")" : "") + (directErr ? " and the activation list failed (" + (directErr.message || directErr) + ")" : "") + " — their activations are NOT covered.");
+                if (histFull && !directGood) warnings.push("Activations: " + histFull + " segment(s) returned a full page of 35 activations, so there may be more that were not read.");
+                if (!Object.keys(acts).length && !(histBad && !directGood)) { if (directErr) warnings.push("Activations: the activation list failed (" + (directErr.message || directErr) + ") and no segment reported any — Result UNKNOWN."); else notes.push("Activations — asked " + ids.length + " segments and the activation list: none exist."); }
+              }
               return acts;
             });
           });
         } else if (k === "segment") idsP = ensureSegs();
-        else idsP = listIds(t, warnings, notes, spaceBy[k]);
+        else idsP = listIds(t, warnings, notes, spaceBy[k], stop);
         return idsP.then(function (idMap) {
           var ids = keepSpace(k, Object.keys(idMap)); st.listed = ids.length;
           if (!ids.length) { if (k !== "activation") warnings.push(t.label + ": none found to scan (empty list or the list could not be read)."); return; }
@@ -26400,7 +26420,7 @@ processJSON();
               if (entry.maps) { ctx.rows = (ctx.rows || 0) + entry.maps.length; var core = field.toLowerCase().replace(/__c$/, "");
                 entry.maps.forEach(function (m) { [m.sf, m.tf].forEach(function (nm) { var l = String(nm || "").toLowerCase(); if (l && l !== field.toLowerCase() && core.length >= 5 && (l.indexOf(core) >= 0 || (l.length >= 5 && core.indexOf(l.replace(/__c$/, "")) >= 0))) { ctx.near = ctx.near || {}; ctx.near[nm] = (ctx.near[nm] || 0) + 1; } }); }); }
               var hits = hitsOf(t, entry, field, obj);
-              if (entry.partial) st.errors.push(id + ": only part of the definition was readable");
+              if (entry.partial) { st.partial = (st.partial || 0) + 1; if (st.errors.length < 5) st.errors.push(id + ": only part of the definition was readable"); }
               if (hits.length) results.push({ type: k, typeLabel: t.label, id: id, name: idMap[id] || id, details: hits, possible: !!obj && hits.every(function (h) { return /object not shown in this definition/.test(h); }), url: "/lightning/r/" + t.entity + "/" + id + "/view" });
             }, function (e) {
               st.failed++; if (st.errors.length < 5) st.errors.push((idMap[id] ? "“" + idMap[id] + "” " : "") + id + ": " + (e && e.message || e));
@@ -26425,22 +26445,30 @@ processJSON();
       var chain = Promise.resolve();
       want.forEach(function (k) { chain = chain.then(function () { if (stop()) return; prog({ type: k, phase: "starting", done: 0, total: 0 }); return runType(k); }); });
       return chain.then(function () {
-        want.forEach(function (k) { var st = stats[k]; if (!st || st.failed <= 0) return;
+        want.forEach(function (k) { var st = stats[k]; if (st && st.partial) warnings.push(TYPES[k].label + ": " + st.partial + " item(s) were only PARTLY read (part of their definition could not be fetched) — not fully covered.");
+          if (!st || st.failed <= 0) return;
           if (st.read > 0) warnings.push(TYPES[k].label + ": " + st.failed + " of " + (st.read + st.failed) + " could not be read — they are NOT covered by this result (" + st.errors.slice(0, 5).join(" | ").replace(/ GackId: [^|]*/g, "") + ").");
           else if (!st.aborted) warnings.push(TYPES[k].label + ": all " + st.failed + " reads failed (" + (st.errors[0] || "") + "). Result for this type is UNKNOWN, not clean."); });
         return nameHits().catch(function () {}).then(function () {
         results.sort(function (a, b) { return ORDER.indexOf(a.type) - ORDER.indexOf(b.type) || String(a.name).localeCompare(String(b.name)); });
-        return { field: field, object: obj, results: results, warnings: warnings, notes: notes, stats: stats, cancelled: !!stop() };
+        return { field: field, object: obj, results: results, warnings: warnings, notes: notes, stats: stats, want: want, cancelled: !!stop() };
         });
       });
     }
+    function incompleteWhy(res) {   // why this result may not cover everything (cancelled / a type never ran / items neither read nor failed)
+      var why = [];
+      if (res.cancelled) why.push("the scan was cancelled or interrupted");
+      (res.want || []).forEach(function (k) { var st = res.stats[k]; if (!st) why.push(TYPES[k].label + " was not scanned"); else if (st.failed >= 0 && (st.read || 0) + (st.failed || 0) < (st.listed || 0)) why.push(TYPES[k].label + ": " + ((st.read || 0) + (st.failed || 0)) + " of " + st.listed + " read"); });
+      return why;
+    }
     function verdict(res) {   // never "clean" unless something was actually read and nothing was left unchecked
       var read = 0; Object.keys(res.stats).forEach(function (k) { read += res.stats[k].read || 0; });
+      var inc = incompleteWhy(res), incTxt = inc.length ? " — INCOMPLETE: " + inc.join("; ") : "";
       var conf = res.results.filter(function (r) { return !r.possible; }).length, poss = res.results.length - conf;
-      if (!conf && poss) return { level: "unknown", text: "No confirmed use of " + res.field + " on " + res.object + ", but " + poss + " place" + (poss === 1 ? "" : "s") + " use that field name and do not show their object (possible, not confirmed)" + (res.warnings.length ? " — some parts were NOT checked" : "") };
-      if (conf) return { level: "found", text: conf + " place" + (res.results.length === 1 ? "" : "s") + " use " + res.field + (poss ? " (+" + poss + " possible, object not shown)" : "") + (res.warnings.length ? " (some parts were NOT checked — see warnings)" : "") };
+      if (!conf && poss) return { level: "unknown", text: "No confirmed use of " + res.field + " on " + res.object + ", but " + poss + " place" + (poss === 1 ? "" : "s") + " use that field name and do not show their object (possible, not confirmed)" + (res.warnings.length ? " — some parts were NOT checked" : "") + incTxt };
+      if (conf) return { level: "found", text: conf + " place" + (conf === 1 ? "" : "s") + " use " + res.field + (poss ? " (+" + poss + " possible, object not shown)" : "") + (res.warnings.length ? " (some parts were NOT checked — see warnings)" : "") + incTxt };
       if (!read) return { level: "unknown", text: "NOT CHECKED — nothing could be read, so this does NOT mean " + res.field + " is unused" };
-      if (res.warnings.length) return { level: "unknown", text: "Not found in what could be read, but some parts were NOT checked (see warnings) — not a safe-to-delete answer" };
+      if (res.warnings.length || inc.length) return { level: "unknown", text: "Not found in what could be read, but some parts were NOT checked" + (res.warnings.length ? " (see warnings)" : "") + incTxt + " — not a safe-to-delete answer" };
       return { level: "clean", text: "No place found that uses " + res.field + " — all " + read + " components read" };
     }
     return { scan: scan, verdict: verdict, tokensOf: tokensOf, harvest: harvest, pickAllList: pickAllList, mappingTriples: mappingTriples, TYPES: TYPES, ORDER: ORDER };
@@ -26449,7 +26477,7 @@ processJSON();
 
   (function () {
     try {
-      var _wuStore = {}, _wuCancel = false, _wuPanel = null, _wuLast = null, _wuRunning = false, _wuPill = null, _wuForm = null;
+      var _wuStore = {}, _wuCancel = false, _wuPanel = null, _wuLast = null, _wuRunning = false, _wuPill = null, _wuForm = null, _wuGen = 0, _wuReadyP = null, _wuSpacesP = null;
       function wuPillUpdate(txt) { if (_wuPill) _wuPill.firstChild.textContent = "Field Dependencies — " + txt; }
       function wuMinimize() {   // × and minimize: hide the window, keep it (and any running scan + results) alive; a small chip restores it
         if (!_wuPanel) return;
@@ -26459,16 +26487,25 @@ processJSON();
           pl.style.cssText = "position:fixed;left:16px;bottom:16px;z-index:2147483646;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:999px;padding:8px 14px;font:600 12px system-ui,sans-serif;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.4);";
           pl.title = "Click to reopen Field Dependencies. Your scan and its results are kept — nothing is lost or cancelled.";
           pl.appendChild(document.createElement("span"));
-          pl.onclick = function () { wuOpen("", ""); };
+          pl.onclick = function () { if (_wuPanel) { _wuPanel.style.display = "flex"; wuPillRemove(); } };   // restore exactly as it was — do NOT re-prefill from the current page
           document.body.appendChild(pl); _wuPill = pl;
         }
         wuPillUpdate(_wuRunning ? "scan running in background" : (_wuLast ? "results ready (" + _wuLast.results.length + ")" : "minimized"));
       }
       function wuPillRemove() { if (_wuPill) { try { _wuPill.remove(); } catch (e) {} _wuPill = null; } }
-      function wuPost(list, retried) {
-        return wuReady().then(function () { return wuSend(list, retried); });
+      function wuPost(list, retried) {   // retries transient failures (HTTP 429 / 5xx / a non-JSON error page) with backoff; real errors are not retried
+        var attempt = 0;
+        function go() { return wuReady().then(function () { return wuSend(list, retried); }).catch(function (e) {
+          if (e && e.transient && attempt < 3) { var wait = 700 * Math.pow(2, attempt++); return new Promise(function (r) { setTimeout(r, wait); }).then(go); }
+          throw e; }); }
+        return go();
       }
-      function wuReady() {   // the page fires /aura calls constantly; our hook copies the session from the first one. Wait for it instead of failing.
+      function wuReady() {   // ONE shared readiness check (the page nudge must not run once per parallel call)
+        if (_wuReadyP) return _wuReadyP;
+        _wuReadyP = wuReady1().then(function (v) { _wuReadyP = null; return v; }, function (e) { _wuReadyP = null; throw e; });
+        return _wuReadyP;
+      }
+      function wuReady1() {   // the page fires /aura calls constantly; our hook copies the session from the first one. Wait for it instead of failing.
         try { installAuraSniffer(); primeCredsFromAura(); } catch (e) {}
         return new Promise(function (resolve, reject) {
           var t0 = Date.now(), nudged = false;
@@ -26491,12 +26528,12 @@ processJSON();
         var acts = list.map(function (a, i) { return { id: "dcwu-" + q + "-" + i + ";a", descriptor: a.descriptor, callingDescriptor: "UNKNOWN", params: a.params }; });
         var form = "message=" + encodeURIComponent(JSON.stringify({ actions: acts })) + "&aura.context=" + _auraSniff.context + "&aura.pageURI=" + (_auraSniff.pageURI || "") + "&aura.token=" + _auraSniff.token;
         return fetch("/aura?r=" + q + "&dc.WhereUsed=1", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" }, body: form, credentials: "include" })
-          .then(function (r) { return r.text(); }).then(function (txt) {
+          .then(function (r) { var st = r.status; return r.text().then(function (t) { if (st === 429 || st >= 500) { var er = new Error("Salesforce answered HTTP " + st + " (busy) — retried"); er.transient = true; throw er; } return t; }); }).then(function (txt) {
             var oos = dcOutOfSync(txt);
             if (oos === "retry" && !retried) return wuPost(list, true);
             if (oos) throw new Error(DC_OOS_MSG);
             if (/aura:invalidSession|INVALID_SESSION/i.test(txt) && txt.indexOf('"actions"') < 0) throw new Error("Session expired. Run any action in Salesforce first.");
-            var j; try { j = JSON.parse(txt); } catch (e) { throw new Error("Response was not JSON."); }
+            var j; try { j = JSON.parse(txt); } catch (e) { var er2 = new Error("Response was not JSON."); er2.transient = true; throw er2; }
             var by = {}; (j.actions || []).forEach(function (a) { by[a.id] = a; });
             return acts.map(function (a) { var r = by[a.id]; return r ? { state: r.state, returnValue: r.returnValue, error: r.error } : { state: "MISSING" }; });
           });
@@ -26525,29 +26562,32 @@ processJSON();
       var _wuSpaces = null;
       function wuLoadSpaces() {   // → Promise<[{name,label}]> : every data space the user can see + the one the page is on
         if (_wuSpaces) return Promise.resolve(_wuSpaces);
-        var found = {};
+        if (_wuSpacesP) return _wuSpacesP;
+        var found = {}, listOk = false;
         function addRecs(rv) { (function walk(o, d) { if (!o || typeof o !== "object" || d > 10) return; if (Array.isArray(o)) { o.forEach(function (x) { walk(x, d + 1); }); return; }
           if (typeof o.apiName === "string" && o.apiName !== "DataSpace" && o.fields) return;   // a User / lookup record that rode along — NOT a data space
           var f = o.fields; if (f && typeof f === "object" && f.Name) { var n = f.Name.value != null ? f.Name.value : f.Name; if (typeof n === "string" && n) found[n] = found[n] || (f.MasterLabel && (f.MasterLabel.value || f.MasterLabel)) || ""; return; }   // a record: take its own Name, never look inside it (lookups like CreatedBy hold other records)
           for (var k in o) walk(o[k], d + 1); })(rv, 0); }
         function viewsOf(rv) { var out = []; (function walk(o, d) { if (!o || typeof o !== "object" || d > 12) return; if (Array.isArray(o)) { o.forEach(function (x) { walk(x, d + 1); }); return; }
           if (typeof o.apiName === "string" && typeof o.label === "string") out.push(o.apiName); for (var k in o) walk(o[k], d + 1); })(rv, 0); return out; }
-        return wuPost([{ descriptor: "aura://ListUiController/ACTION$getListInfosByObjectName", params: { objectApiName: "DataSpace", pageSize: 100, q: "" } }]).then(function (r) {
+        _wuSpacesP = wuPost([{ descriptor: "aura://ListUiController/ACTION$getListInfosByObjectName", params: { objectApiName: "DataSpace", pageSize: 100, q: "" } }]).then(function (r) {
           var views = r[0].state === "SUCCESS" ? viewsOf(r[0].returnValue).filter(function (v) { return !/recent/i.test(v); }) : [];
           views = views.concat(["All", "__Recent"]);
           var i = 0;
           function next() {
             if (i >= views.length) return Promise.resolve();
             var v = views[i++];
-            function q(fields) { return wuPost([{ descriptor: "aura://ListUiController/ACTION$postListRecordsByName", params: { objectApiName: "DataSpace", listViewApiName: v, listRecordsQuery: { fields: fields, pageSize: 50 } } }]).then(function (x) { if (x[0].state !== "SUCCESS") throw new Error("x"); addRecs(x[0].returnValue); }); }
+            function q(fields) { return wuPost([{ descriptor: "aura://ListUiController/ACTION$postListRecordsByName", params: { objectApiName: "DataSpace", listViewApiName: v, listRecordsQuery: { fields: fields, pageSize: 50 } } }]).then(function (x) { if (x[0].state === "SUCCESS") listOk = true; if (x[0].state !== "SUCCESS") throw new Error("x"); addRecs(x[0].returnValue); }); }
             return q(["DataSpace.Id", "DataSpace.Name", "DataSpace.MasterLabel"]).catch(function () { return q(["DataSpace.Id", "DataSpace.Name"]); }).catch(function () {}).then(next);
           }
           return next();
         }, function () {}).then(function () {
           try { if (_auraSniff && _auraSniff.dataSpace) found[_auraSniff.dataSpace] = found[_auraSniff.dataSpace] || ""; } catch (e) {}
-          _wuSpaces = Object.keys(found).sort(function (a, b) { return a.localeCompare(b); }).map(function (n) { return { name: n, label: found[n] }; });
-          return _wuSpaces;
-        });
+          var arr = Object.keys(found).sort(function (a, b) { return a.localeCompare(b); }).map(function (n) { return { name: n, label: found[n] }; });
+          if (listOk) _wuSpaces = arr;   // a failed lookup is NOT remembered — the next open/scan asks again
+          _wuSpacesP = null; return arr;
+        }, function (e) { _wuSpacesP = null; throw e; });
+        return _wuSpacesP;
       }
       function el(tag, css, txt) { var e = document.createElement(tag); if (css) e.style.cssText = css; if (txt != null) e.textContent = txt; return e; }
       function wuToTsv(res) {
@@ -26667,16 +26707,19 @@ processJSON();
         }
         go.onclick = function () {
           var types = wuCore.ORDER.filter(function (k) { return checks[k].checked; });
+          var gen = ++_wuGen, form0 = { f: fIn.value, o: oIn.value };   // an older scan is cancelled the moment a newer one starts; only the newest may write results
           _wuCancel = false; _wuRunning = true; go.disabled = true; fill.style.width = "0";   // previous results stay on screen until the new scan has something to show
           _wuForm = null;
-          wuCore.scan({ field: fIn.value, object: oIn.value, dataSpace: (dIn.value.trim() === "__all__") ? "" : dIn.value.trim(), mapSpace: (_auraSniff && _auraSniff.dataSpace) || "", allSpaces: Array.prototype.map.call(dsSel.options, function (o) { return o.value; }).filter(function (v) { return v && !/^__/.test(v); }), types: types, isCancelled: function () { return _wuCancel; },
-            onProgress: function (p) { status.textContent = wuCore.TYPES[p.type].label + " — " + p.phase + (p.total ? " " + p.done + "/" + p.total : ""); wuPillUpdate("scanning " + status.textContent); fill.style.width = (p.total ? Math.round(p.done / p.total * 100) : 0) + "%"; } })
+          status.textContent = "Reading data spaces…";
+          wuLoadSpaces().catch(function () { return []; }).then(function (sl) { if (gen !== _wuGen) return null; return wuCore.scan({ field: fIn.value, object: oIn.value, dataSpace: (dIn.value.trim() === "__all__") ? "" : dIn.value.trim(), mapSpace: (_auraSniff && _auraSniff.dataSpace) || "", allSpaces: Array.prototype.map.call(dsSel.options, function (o) { return o.value; }).concat((sl || []).map(function (d) { return d.name; })).filter(function (v, i, a) { return v && !/^__/.test(v) && a.indexOf(v) === i; }), types: types, isCancelled: function () { return _wuCancel || gen !== _wuGen; },
+            onProgress: function (p) { status.textContent = wuCore.TYPES[p.type].label + " — " + p.phase + (p.total ? " " + p.done + "/" + p.total : ""); wuPillUpdate("scanning " + status.textContent); fill.style.width = (p.total ? Math.round(p.done / p.total * 100) : 0) + "%"; } }); })
             .then(function (res) {
+              if (gen !== _wuGen || !res) return;   // superseded by a newer scan or a close — do not touch state
               if (res.cancelled && !res.results.length && _wuLast) { status.textContent = "Cancelled — your previous results are kept below."; return; }
-              _wuLast = res; _wuForm = { f: fIn.value, o: oIn.value };
+              _wuLast = res; _wuForm = form0;
               status.textContent = res.cancelled ? "Cancelled — partial result below." : "Done."; fill.style.width = "100%"; render(res); },
-              function (e) { status.textContent = "Error: " + (e && e.message || e) + (_wuLast ? " — previous results are kept below." : ""); })
-            .then(function () { _wuRunning = false; go.disabled = false; if (_wuPill) wuPillUpdate(_wuLast ? "results ready (" + _wuLast.results.length + ")" : "finished"); });
+              function (e) { if (gen !== _wuGen) return; status.textContent = "Error: " + (e && e.message || e) + (_wuLast ? " — previous results are kept below." : ""); })
+            .then(function () { if (gen !== _wuGen) return; _wuRunning = false; go.disabled = false; if (_wuPill) wuPillUpdate(_wuLast ? "results ready (" + _wuLast.results.length + ")" : "finished"); });
         };
         if (_wuLast) {   // reopened after the window was removed (page change): show the last scan again instead of an empty panel
           if (_wuForm) { fIn.value = _wuForm.f; oIn.value = _wuForm.o; }
@@ -26685,7 +26728,7 @@ processJSON();
         if (field || obj) _wuPanel.__set(field, obj);
       }
       function wuClose() {   // inspector turned off / page changed → stop any scan and remove the panel; the LAST RESULTS are kept for the next open
-        _wuCancel = true; _wuRunning = false;
+        _wuCancel = true; _wuRunning = false; _wuGen++;
         try { var p = document.getElementById("dc-wu-panel"); if (p) p.remove(); } catch (e) {}
         wuPillRemove();
         _wuPanel = null;

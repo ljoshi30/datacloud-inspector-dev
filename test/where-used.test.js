@@ -172,6 +172,40 @@ function mk(over) {
     ok("space B: only B items (activation, ir)", kinds(rB) === "activation,ir", kinds(rB));
     ok("all data spaces: everything", kinds(rAll) === "activation,ci,ir,mapping,segment", kinds(rAll));
     ok("listed counts shrink with the chosen space", rA.stats.ci.listed === 1 && rA.stats.mapping.listed === 1 && rA.stats.ir.listed === 0 && rAll.stats.ci.listed === 2, JSON.stringify([rA.stats.ci, rA.stats.ir, rA.stats.mapping])); }
+  console.log("\n12. reliability: never a false 'clean' (review findings)");
+  { const V = core(mk()).verdict;
+    ok("verdict: partly read (5 of 500) is NOT clean", V({ field: F, object: "", results: [], warnings: [], stats: { segment: { read: 5, listed: 500, failed: 0 } }, want: ["segment"], cancelled: false }).level === "unknown");
+    ok("verdict: cancelled is NOT clean", V({ field: F, object: "", results: [], warnings: [], stats: { segment: { read: 2, listed: 2, failed: 0 } }, want: ["segment"], cancelled: true }).level === "unknown");
+    ok("verdict: a requested type that never ran is NOT clean", V({ field: F, object: "", results: [], warnings: [], stats: { segment: { read: 2, listed: 2, failed: 0 } }, want: ["segment", "ci"], cancelled: false }).level === "unknown");
+    ok("verdict: everything read, nothing wrong = clean", V({ field: F, object: "", results: [], warnings: [], stats: { segment: { read: 2, listed: 2, failed: 0 } }, want: ["segment"], cancelled: false }).level === "clean");
+    let e0 = mk(), r0 = await core(e0).scan({ field: F, object: O, isCancelled: () => e0.calls.length >= 2 });
+    ok("cancel during listing stops the work quickly and is not clean", r0.cancelled && e0.calls.length < 12 && core(mk()).verdict(r0).level !== "clean", e0.calls.length + " calls " + core(mk()).verdict(r0).level); }
+  { const ID3 = "1sgAAAAAAAAAAAA3";   // list page 1 repeats the rows getItems already gave, page 2 has the rest, count says 5 but only 3 exist
+    const ov = (d, p) => { if (!/postListRecordsByName/.test(d)) return null;
+      if (p.objectApiName !== "MarketSegment" || p.listViewApiName !== "All_MarketSegments") return { state: "ERROR", error: [{ message: "x" }] };
+      const tok = p.listRecordsQuery && p.listRecordsQuery.pageToken;
+      const recs = ids => ids.map(id => ({ id, fields: { Name: { value: "s" + id } } }));
+      return { state: "SUCCESS", returnValue: tok ? { count: 5, nextPageToken: null, records: recs([ID3]) } : { count: 5, nextPageToken: "t1", records: recs(SEG) } }; };
+    const r = await core(mk(ov)).scan({ field: F, object: O, types: ["segment"] });
+    ok("a first list page that adds nothing new does NOT end paging", r.stats.segment.listed === 3, JSON.stringify(r.stats.segment));
+    ok("list says 5 but only 3 found → warning, not clean", r.warnings.some(w => /reports 5 items but only 3/.test(w)) && core(mk()).verdict(r).level !== "clean", r.warnings.join("|")); }
+  { const ov = (d, p) => /getMatchRules/.test(d) ? { state: "ERROR", error: [{ message: "denied" }] } : null;
+    const e = mk(ov), r = await core(e).scan({ field: "Nothing_Here__c", object: O, types: ["ir"] });
+    ok("IR with unreadable match rules: warns PARTLY read, not clean", r.warnings.some(w => /PARTLY read/.test(w)) && core(mk()).verdict(r).level === "unknown", r.warnings.join("|"));
+    ok("a partly read IR is not cached", !Object.keys(e.store).some(k => /^ir:/.test(k))); }
+  { const ov = (d, p) => /loadMarketSegmentActivationsHistory/.test(d) ? { state: "ERROR", error: [{ message: "busy" }] } : null;
+    const r = await core(mk(ov)).scan({ field: "Nothing_Here__c", object: O, types: ["activation"] });
+    ok("activation history failing (and no direct list) is NOT clean", r.warnings.some(w => /NOT covered|UNKNOWN/.test(w)) && core(mk()).verdict(r).level !== "clean", r.warnings.join("|")); }
+  { const ov = (d, p) => /getRecordWithFields|getRecord|getRecordDetails|getRecordWithFieldsForSegment/i.test(d) ? { state: "SUCCESS", returnValue: { record: "{\"IncludeCriteria\":null,\"ExcludeCriteria\":null}" } } : null;
+    const r = await core(mk(ov)).scan({ field: "Nothing_Here__c", object: O, types: ["segment"] });
+    ok("segment whose criteria came back null is NOT counted as read / clean", r.stats.segment.failed > 0 && core(mk()).verdict(r).level !== "clean", JSON.stringify(r.stats.segment)); }
+  { let bad = ""; await core(mk()).scan({ field: "Email__c,", object: O }).catch(e => { bad = e.message; });
+    ok("a malformed field name is rejected, not 'clean'", /not a valid field API name/.test(bad), bad);
+    const e1 = mk(), r1 = await core(e1).scan({ field: O + "." + F, types: ["ci"] });
+    ok("Object.Field pasted is split into object + field", r1.field === F && r1.object === O && r1.results.some(x => x.type === "ci"), r1.field + " / " + r1.object); }
+  { const ov = (d, p) => /getDSE/.test(d) ? { state: "SUCCESS", returnValue: { m: [{ source: { entityName: "DLO_x__dll", fieldName: "acct" }, target: { entityName: "ssot__" + O, fieldName: F } }] } } : null;
+    const r = await core(mk(ov)).scan({ field: F, object: O, types: ["mapping"] });
+    ok("ssot__Obj__dlm and Obj__dlm are the same object (mapping still found)", r.results.length >= 1 && !r.results[0].possible, JSON.stringify(r.results.map(x => x.details))); }
   { const r9 = await core(mk()).scan({ field: "Account_Notes", dataSpace: "default", types: ["mapping", "activation"] });
     ok("diagnostic notes: mapping rows + similar names; activation sources", r9.notes.some(n => /field mappings read in total/.test(n)) && r9.notes.some(n => /similar \(NOT exact\) field names seen: Account_Notes__c/.test(n)) && r9.notes.some(n => /Activations — .* from the All list, .* through the history/.test(n)), r9.notes.join(" | ")); }
   console.log("\n" + pass + " passed, " + fail + " failed"); process.exit(fail ? 1 : 0);
