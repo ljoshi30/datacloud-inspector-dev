@@ -25659,7 +25659,17 @@ processJSON();
         };
       }
 
+      // DMO-detail-only "Field Dependencies" entry — opens the where-used panel (segments, IR, CIs, activations, mappings).
+      // Dev-gated at runtime: window.__dcWhereUsed only exists in the dev build, so the row is absent from the public build.
+      let fdRow = null;
+      if (detailPageType === "DMO") {
+        const fdIconSvg = "<svg width='14' height='14' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='1.5' stroke-linecap='round'><circle cx='3.5' cy='8' r='1.8'/><circle cx='12.5' cy='3.5' r='1.8'/><circle cx='12.5' cy='12.5' r='1.8'/><path d='M5.2 7.2l5.6-3M5.2 8.8l5.6 3'/></svg>";
+        fdRow = mkBtn("dc-field-deps-row", "Field Dependencies", "Find where a field is used: segments, identity resolution, calculated insights, activations and data stream mappings (read-only)", "linear-gradient(135deg,#f59e0b,#b45309)", fdIconSvg, "Where is this field used?");
+        fdRow.style.display = "none";   // shown on menu open ONLY if the dev feature exists (window.__dcWhereUsed is absent in the public build, and loads after this menu is built)
+        fdRow.onclick = (e) => { e.stopPropagation(); try { window.__dcWhereUsed.open("", ""); } catch (err) {} closeMenu(); };
+      }
       menu.appendChild(dl);
+      if (fdRow) menu.appendChild(fdRow);
       if (segApiRow) menu.appendChild(segApiRow);
       if (fmRow) menu.appendChild(fmRow);
       if (dmoOriginRow) menu.appendChild(dmoOriginRow);
@@ -25677,6 +25687,7 @@ processJSON();
       let menuOpen = false;
       const openMenu = () => {
         menuOpen = true;
+        try { if (fdRow) fdRow.style.display = (window.__dcWhereUsed && typeof window.__dcWhereUsed.open === "function") ? "flex" : "none"; } catch (e) {}
         menu.style.opacity = "1";
         menu.style.transform = "translateY(0) scale(1)";
         menu.setAttribute("aria-hidden", "false");
@@ -26531,6 +26542,7 @@ processJSON();
         return rows.map(function (r) { return r.join("\t"); }).join("\n");
       }
       function wuOpen(field, obj) {
+        if (!obj) obj = wuDmoFromUrl(location.href);   // opened from a DMO detail page → that DMO is pre-filled
         if (_wuPanel) { _wuPanel.style.display = "flex"; if (field || obj) _wuPanel.__set(field, obj); return; }
         // A floating window, NOT a modal: no backdrop (the Salesforce page behind stays fully usable), drag by the title bar,
         // resize from the bottom-right corner, results scroll inside. It is removed when the inspector is turned off (see close below).
@@ -26639,25 +26651,13 @@ processJSON();
       function wuClose() {   // inspector turned off → stop any scan and remove the panel + its button
         _wuCancel = true;
         try { var p = document.getElementById("dc-wu-panel"); if (p) p.remove(); } catch (e) {}
-        try { var f = document.getElementById("dc-wu-fab"); if (f) f.remove(); } catch (e) {}
-        try { clearInterval(_wuPoll); } catch (e) {}
         _wuPanel = null;
       }
       window.__dcWhereUsed = { open: wuOpen, core: wuCore, cache: _wuStore, close: wuClose };
-      // Field Dependencies lives ONLY on Data Model (DMO) pages: the DMO list, a single DMO, its graph — not on every Data Cloud page.
+      // Field Dependencies is launched ONLY from the inspector menu on a single DMO's detail page (next to Export Fields / Field origin) — no separate button.
       /* WU-PAGE-BEGIN */
-      function wuOnDmoPage(h) { h = String(h || ""); return /standard-DataModel(?![A-Za-z])/i.test(h) || /\/r\/DataModelObject\//i.test(h); }
       function wuDmoFromUrl(h) { var m = /[?&#]c__objectApiName=([^&#]+)/i.exec(String(h || "")); try { return m ? decodeURIComponent(m[1]) : ""; } catch (e) { return m ? m[1] : ""; } }
       /* WU-PAGE-END */
-      function wuFab() {
-        var on = wuOnDmoPage(location.href), f = document.getElementById("dc-wu-fab"), p = document.getElementById("dc-wu-panel");
-        if (!on) { if (f) f.remove(); if (p && p.style.display !== "none") p.style.display = "none"; return; }   // left the DMO pages → button gone, panel tucked away
-        if (f || !document.body) return;
-        var b = el("button", "position:fixed;bottom:24px;left:76px;z-index:2147483645;height:38px;padding:0 16px;border-radius:19px;border:none;cursor:pointer;background:linear-gradient(135deg,#f59e0b,#b45309);box-shadow:0 4px 18px rgba(180,83,9,.5);color:#fff;font:700 13px sans-serif;", "Field Dependencies");
-        b.id = "dc-wu-fab"; b.title = "Where is this field used? Search segments, identity resolution, calculated insights, activations and data stream mappings"; b.onclick = function () { wuOpen("", wuDmoFromUrl(location.href)); };
-        document.body.appendChild(b);
-      }
-      wuFab(); var _wuPoll = setInterval(function () { try { wuFab(); } catch (e) {} }, 1000);
       try { installAuraSniffer(); } catch (e) {}   // start collecting the session as soon as the tool loads
     } catch (e) {}
   })();

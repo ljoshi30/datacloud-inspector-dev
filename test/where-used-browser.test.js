@@ -62,8 +62,12 @@ function act(a) {
   await send("Page.enable"); await send("Page.navigate", { url: "http://127.0.0.1:" + srv.address().port + "/#standard-DataModel&c__objectApiName=Obj__dlm" }); for (let i = 0; i < 30; i++) { await sleep(150); if (await ev("typeof window.__dcWhereUsed") === "object") break; }
   try {
     const tw = await ev("typeof window.__dcWhereUsed"); ok("dev build exposes the where-used feature", tw === "object", tw + " / " + await ev("location.href+' '+document.readyState+' '+typeof window.__DC_DECOR__"));
-    ok("Field Dependencies button is present on a DMO page", await ev("!!document.getElementById('dc-wu-fab') && document.getElementById('dc-wu-fab').textContent=='Field Dependencies'"));
-    await ev("document.getElementById('dc-wu-fab').click()"); await sleep(200);
+    await sleep(600); ok("no separate Field Dependencies button on the page", await ev("!document.getElementById('dc-wu-fab')"));
+    ok("row sits in the inspector launcher menu on a DMO detail page", await ev("!!document.getElementById('dc-field-deps-row')"));
+    await ev("document.getElementById('dc-fab').click()"); await sleep(250);
+    ok("row is visible once the menu is open, labelled Field Dependencies", await ev("(()=>{const r=document.getElementById('dc-field-deps-row');return !!r&&getComputedStyle(r).display!=='none'&&/Field Dependencies/.test(r.innerText)})()"));
+    await ev("document.getElementById('dc-field-deps-row').click()"); await sleep(250);
+    ok("clicking the row opens the panel with this DMO prefilled", await ev("!!document.getElementById('dc-wu-panel') && [...document.querySelectorAll('#dc-wu-panel input')].some(i=>i.value==='Obj__dlm')"));
     ok("opened from a DMO detail page: object box is prefilled with that DMO", await ev("[...document.querySelectorAll('#dc-wu-panel input')].some(i=>i.value==='Obj__dlm')"));
     ok("panel is titled Field Dependencies", /Field Dependencies/.test(await ev("document.getElementById('dc-wu-panel').innerText")));
     // the page makes one ordinary aura call (as Salesforce does) -> hook copies the session
@@ -110,10 +114,10 @@ function act(a) {
     ok("panel is resizable", await ev("getComputedStyle(document.getElementById('dc-wu-panel')).resize")==="both");
     // ---- leaving the DMO pages: the button must not be there (the inspector also resets on every URL change)
     await ev("history.pushState(null,'','/lightning/n/standard-Segment')"); await sleep(1500);
-    ok("button is NOT shown on a non-DMO Data Cloud page", await ev("!document.getElementById('dc-wu-fab')"));
+    ok("leaving the DMO page removes the Field Dependencies row and panel", await ev("!document.getElementById('dc-field-deps-row') && !document.getElementById('dc-wu-panel')"));
     // ---- inspector turned off
     await ev("window.__DC_DECOR__.teardown()");
-    ok("turning the inspector off removes the panel and the ? button", await ev("!document.getElementById('dc-wu-panel') && !document.getElementById('dc-wu-fab')"));
+    ok("turning the inspector off removes the panel", await ev("!document.getElementById('dc-wu-panel')"));
   } catch (e) { ok("no exception", false, e && e.stack); }
   console.log("\n" + pass + " passed, " + fail + " failed");
   try { ws.close(); ch.kill(); srv.close(); } catch (e) {}

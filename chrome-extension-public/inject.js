@@ -18712,7 +18712,17 @@ processJSON();
         };
       }
 
+      // DMO-detail-only "Field Dependencies" entry — opens the where-used panel (segments, IR, CIs, activations, mappings).
+      // Dev-gated at runtime: window.__dcWhereUsed only exists in the dev build, so the row is absent from the public build.
+      let fdRow = null;
+      if (detailPageType === "DMO") {
+        const fdIconSvg = "<svg width='14' height='14' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='1.5' stroke-linecap='round'><circle cx='3.5' cy='8' r='1.8'/><circle cx='12.5' cy='3.5' r='1.8'/><circle cx='12.5' cy='12.5' r='1.8'/><path d='M5.2 7.2l5.6-3M5.2 8.8l5.6 3'/></svg>";
+        fdRow = mkBtn("dc-field-deps-row", "Field Dependencies", "Find where a field is used: segments, identity resolution, calculated insights, activations and data stream mappings (read-only)", "linear-gradient(135deg,#f59e0b,#b45309)", fdIconSvg, "Where is this field used?");
+        fdRow.style.display = "none";   // shown on menu open ONLY if the dev feature exists (window.__dcWhereUsed is absent in the public build, and loads after this menu is built)
+        fdRow.onclick = (e) => { e.stopPropagation(); try { window.__dcWhereUsed.open("", ""); } catch (err) {} closeMenu(); };
+      }
       menu.appendChild(dl);
+      if (fdRow) menu.appendChild(fdRow);
       if (segApiRow) menu.appendChild(segApiRow);
       if (fmRow) menu.appendChild(fmRow);
       if (dmoOriginRow) menu.appendChild(dmoOriginRow);
@@ -18730,6 +18740,7 @@ processJSON();
       let menuOpen = false;
       const openMenu = () => {
         menuOpen = true;
+        try { if (fdRow) fdRow.style.display = (window.__dcWhereUsed && typeof window.__dcWhereUsed.open === "function") ? "flex" : "none"; } catch (e) {}
         menu.style.opacity = "1";
         menu.style.transform = "translateY(0) scale(1)";
         menu.setAttribute("aria-hidden", "false");
@@ -18863,7 +18874,7 @@ processJSON();
     // worker writes the doc server-side. Used ONLY after we've LEARNED this org blocks the silent write
     // (so permissive orgs never see a tab). window.open must fire synchronously on the click gesture.
     var PING_ENABLED  = true;      // LIVE — silent Firestore write (no tab). Opt-out + per-feature/day throttle still apply.
-    var PING_VERSION  = "1.2.753"; // replaced per build by build.js (coarse, not identifying)
+    var PING_VERSION  = "1.2.754"; // replaced per build by build.js (coarse, not identifying)
     // Which build is this ping coming from? Public build keeps "public"; the @strip block below
     // overrides it to "dev" ONLY in the full/dev build (strip removes the override for public).
     var PING_BUILD    = "public";
