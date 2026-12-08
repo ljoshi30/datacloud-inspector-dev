@@ -25821,7 +25821,7 @@ processJSON();
     // worker writes the doc server-side. Used ONLY after we've LEARNED this org blocks the silent write
     // (so permissive orgs never see a tab). window.open must fire synchronously on the click gesture.
     var PING_ENABLED  = true;      // LIVE — silent Firestore write (no tab). Opt-out + per-feature/day throttle still apply.
-    var PING_VERSION  = "1.2.767"; // replaced per build by build.js (coarse, not identifying)
+    var PING_VERSION  = "1.2.768"; // replaced per build by build.js (coarse, not identifying)
     // Which build is this ping coming from? Public build keeps "public"; the @strip block below
     // overrides it to "dev" ONLY in the full/dev build (strip removes the override for public).
     var PING_BUILD    = "public";
@@ -26578,7 +26578,8 @@ processJSON();
       function wuLoadSpaces() {   // → Promise<[{name,label}]> : every data space the user can see + the one the page is on
         if (_wuSpaces) return Promise.resolve(_wuSpaces);
         if (_wuSpacesP) return _wuSpacesP;
-        var found = {}, listOk = false;
+        var found = {}, listOk = false, diag = [];
+        window.__dcSpacesDiag = diag;
         function addRecs(rv) { (function walk(o, d) { if (!o || typeof o !== "object" || d > 10) return; if (Array.isArray(o)) { o.forEach(function (x) { walk(x, d + 1); }); return; }
           if (typeof o.apiName === "string" && o.apiName !== "DataSpace" && o.fields) return;   // a User / lookup record that rode along — NOT a data space
           var f = o.fields; if (f && typeof f === "object" && f.Name) { var n = f.Name.value != null ? f.Name.value : f.Name; if (typeof n === "string" && n) found[n] = found[n] || (f.MasterLabel && (f.MasterLabel.value || f.MasterLabel)) || ""; return; }   // a record: take its own Name, never look inside it (lookups like CreatedBy hold other records)
@@ -26587,13 +26588,13 @@ processJSON();
           if (typeof o.apiName === "string" && typeof o.label === "string") out.push(o.apiName); for (var k in o) walk(o[k], d + 1); })(rv, 0); return out; }
         _wuSpacesP = wuPost([{ descriptor: "aura://ListUiController/ACTION$getListInfosByObjectName", params: { objectApiName: "DataSpace", pageSize: 100, q: "" } }]).then(function (r) {
           var views = r[0].state === "SUCCESS" ? viewsOf(r[0].returnValue).filter(function (v) { return !/recent/i.test(v); }) : [];
-          views = views.concat(["All", "__Recent"]);
+          diag.push("DataSpace list views: " + (views.length ? views.join(",") : "none offered") + (r[0].state === "SUCCESS" ? "" : " (call " + r[0].state + ")")); views = views.concat(["All", "__Recent"]);
           var i = 0;
           function next() {
             if (i >= views.length) return Promise.resolve();
             var v = views[i++];
-            function q(fields) { return wuPost([{ descriptor: "aura://ListUiController/ACTION$postListRecordsByName", params: { objectApiName: "DataSpace", listViewApiName: v, listRecordsQuery: { fields: fields, pageSize: 50 } } }]).then(function (x) { if (x[0].state === "SUCCESS") listOk = true; if (x[0].state !== "SUCCESS") throw new Error("x"); addRecs(x[0].returnValue); }); }
-            return q(["DataSpace.Id", "DataSpace.Name", "DataSpace.MasterLabel"]).catch(function () { return q(["DataSpace.Id", "DataSpace.Name"]); }).catch(function () {}).then(next);
+            function q(fields) { return wuPost([{ descriptor: "aura://ListUiController/ACTION$postListRecordsByName", params: { objectApiName: "DataSpace", listViewApiName: v, listRecordsQuery: { fields: fields, pageSize: 50 } } }]).then(function (x) { if (x[0].state === "SUCCESS") listOk = true; if (x[0].state !== "SUCCESS") throw new Error("x"); var b4 = Object.keys(found).length; addRecs(x[0].returnValue); diag.push("view " + v + ": read, +" + (Object.keys(found).length - b4) + " names"); }); }
+            return q(["DataSpace.Id", "DataSpace.Name", "DataSpace.MasterLabel"]).catch(function () { return q(["DataSpace.Id", "DataSpace.Name"]); }).catch(function () { diag.push("view " + v + ": could not be read"); }).then(next);
           }
           return next();
         }, function () {}).then(function () {
@@ -26610,7 +26611,7 @@ processJSON();
             var f = o.fields; if (f && typeof f === "object" && f.DataSpace) { var ds = f.DataSpace, v = ds.value, nm = (v && typeof v === "object" && v.fields && v.fields.Name) ? (v.fields.Name.value != null ? v.fields.Name.value : v.fields.Name) : (typeof v === "string" ? v : ""); if (typeof nm === "string" && nm && !/^0[A-Za-z0-9]{14,17}$/.test(nm)) found[nm] = found[nm] || ""; }
             for (var k in o) walk(o[k], d + 1); })(c, 0); }
           var srcs = [["IdentityResolution", "All_IdentityResolutions"], ["MktCalculatedInsight", "All_MktCalculatedInsights"], ["MarketSegment", "All_MarketSegments"]];
-          return Promise.all(srcs.map(function (sv) { return wuPost([{ descriptor: "serviceComponent://ui.force.components.controllers.lists.listViewDataManager.ListViewDataManagerController/ACTION$getItems", params: { filterName: sv[1], entityName: sv[0], pageSize: 50, layoutType: "LIST", sortBy: null, getCount: false, enableRowActions: false, offset: 0 } }]).then(function (x) { if (x[0].state === "SUCCESS") { listOk = true; fromCache(x[0].cache); } }, function () {}); }));
+          return Promise.all(srcs.map(function (sv) { return wuPost([{ descriptor: "serviceComponent://ui.force.components.controllers.lists.listViewDataManager.ListViewDataManagerController/ACTION$getItems", params: { filterName: sv[1], entityName: sv[0], pageSize: 50, layoutType: "LIST", sortBy: null, getCount: false, enableRowActions: false, offset: 0 } }]).then(function (x) { var b4 = Object.keys(found).length; if (x[0].state === "SUCCESS") { listOk = true; fromCache(x[0].cache); } diag.push(sv[0] + " list: " + x[0].state + (x[0].state === "SUCCESS" ? (x[0].cache ? ", record data present" : ", NO record data in reply") : "") + ", +" + (Object.keys(found).length - b4) + " names"); }, function (e) { diag.push(sv[0] + " list: failed (" + String(e && e.message || e).slice(0, 60) + ")"); }); }));
         }).then(function () {
           try { if (_auraSniff && _auraSniff.dataSpace) found[_auraSniff.dataSpace] = found[_auraSniff.dataSpace] || ""; } catch (e) {}
           var arr = Object.keys(found).sort(function (a, b) { return a.localeCompare(b); }).map(function (n) { return { name: n, label: found[n] }; });
@@ -26652,6 +26653,7 @@ processJSON();
         var fIn = inp("Field API name, e.g. Email__c", field), oIn = inp("Object API name (optional)", obj), dIn = inp("Data space API name", (_auraSniff && _auraSniff.dataSpace) || "__all__");
         // Data space: a real dropdown of the org's data space API names (read through Salesforce's own list call), with a typed fallback.
         var dsSel = el("select", "padding:6px 8px;border-radius:6px;border:1px solid #334155;background:#020617;color:#e2e8f0;min-width:0;color-scheme:dark;");
+        var dsHint = el("div", "font-size:11px;color:#93c5fd;line-height:1.35;", "⏳ Loading data spaces from your org… you can already type the field name.");   // shown from the start (set at creation — no later DOM write)
         dsSel.title = "Data space. The list comes from your org (API name, with the label in brackets) — nothing is assumed. A data stream's field mappings are stored per data space, and segments/streams can be limited to one. \"All data spaces\" scans everything and applies no filter.";
         function dsFill(list, pick) {
           dsSel.textContent = "";
@@ -26664,8 +26666,13 @@ processJSON();
         dsSel.onchange = function () { if (dsSel.value === "__all__") { dIn.style.display = "none"; dIn.value = "__all__"; } else if (dsSel.value === "__other__") { dIn.style.display = ""; dIn.value = ""; dIn.focus(); } else { dIn.style.display = "none"; dIn.value = dsSel.value; } };
         dsFill([], dIn.value);
         var _dsTries = 0, _dsTimer = null;
-        function loadDs(why) {   // fill the dropdown; if it came back empty (session not ready yet / lookup failed) ask again — now, in a few seconds, and whenever the dropdown is opened
+        function dsSay(txt, col) { if (dsHint.textContent !== txt) dsHint.textContent = txt; if (dsHint.style.color !== col) dsHint.style.color = col; }   // write only on a real change (no DOM churn)
+        function dsBusy(on, n) { if (on) dsSay("⏳ Loading data spaces from your org… " + (n ? "(try " + (n + 1) + " of 5) " : "") + "you can already type the field name.", "#93c5fd"); }
+        function dsHintSet(list) { if (list.length) { dsSay("✓ " + list.length + " data space" + (list.length === 1 ? "" : "s") + " loaded", "#86efac"); return; } dsSay(_dsTries < 4 ? "⏳ Still looking for data spaces… (try " + (_dsTries + 1) + " of 5)" : "No data spaces could be read automatically (" + (window.__dcSpacesDiag || []).join("; ") + "). Choose Other… and type the API name.", _dsTries < 4 ? "#93c5fd" : "#fbbf24"); }
+        function loadDs(why) {
+          if (_dsTries) dsBusy(true, _dsTries);   // fill the dropdown; if it came back empty (session not ready yet / lookup failed) ask again — now, in a few seconds, and whenever the dropdown is opened
           return wuLoadSpaces().then(function (list) {
+            dsHintSet(list);
             if (list.length) { dsFill(list, dIn.value); dsSel.title = dsSel.title.replace(/ \[.*\]$/, ""); return; }
             if (_dsTries++ < 4) { clearTimeout(_dsTimer); _dsTimer = setTimeout(function () { loadDs("retry"); }, 2500 * _dsTries); }
           }, function (e) {
@@ -26681,7 +26688,7 @@ processJSON();
         fIn.setAttribute("aria-label", "Field API name"); oIn.setAttribute("aria-label", "Object API name (optional)"); dsSel.setAttribute("aria-label", "Data space"); dIn.setAttribute("aria-label", "Data space API name");
         [fIn, oIn].forEach(function (i) { i.addEventListener("keydown", function (e) { if (e.key === "Enter" && !go.disabled) { e.preventDefault(); go.click(); } }); });   // Enter = Scan
         form.appendChild(cap("Field API name", fIn)); form.appendChild(cap("Object (optional)", oIn));
-        var dsWrap = el("div", "display:flex;flex-direction:column;gap:4px;min-width:0;"); dsWrap.appendChild(dsSel); dsWrap.appendChild(dIn); form.appendChild(cap("Data space", dsWrap));
+        var dsWrap = el("div", "display:flex;flex-direction:column;gap:4px;min-width:0;"); dsWrap.appendChild(dsSel); dsWrap.appendChild(dsHint); dsWrap.appendChild(dIn); form.appendChild(cap("Data space", dsWrap));
         var WU_HELP = {
           segment: "Segments: reads every segment's filter rules and checks whether the field is used in them (include and exclude criteria).",
           ir: "Identity Resolution: reads each ruleset's match rules and reconciliation rules and checks whether the field is used.",
@@ -26722,9 +26729,9 @@ processJSON();
           try {
             var r0 = _wuLast, vd = wuCore.verdict(r0);
             var head = ["Type", "Name", "Id", "Data space", "Confidence", "Where used", "Link"];
-            var rows = [head].concat(r0.results.map(function (r) { return [r.typeLabel, String(r.name), r.id, r.space || "", r.possible ? "Possible (object not shown)" : "Confirmed", r.details.join("\n"), location.origin + r.url]; }));
-            var widths = head.map(function (h, ci) { var w = h.length; rows.forEach(function (row) { String(row[ci] == null ? "" : row[ci]).split("\n").forEach(function (ln) { w = Math.max(w, ln.length); }); }); return Math.min(Math.max(w + 3, 10), ci === 5 ? 70 : 50); });
-            var wrapBody = function (ri, ci) { return ri === 1 ? 3 : 2; };   // style 3 = bold white on dark blue, 2 = wrapped text
+            var rows = [head].concat(r0.results.map(function (r) { return [r.typeLabel, String(r.name), r.id, r.space || "", r.possible ? "Possible (object not shown)" : "Confirmed", r.details.join("; "), location.origin + r.url]; }));
+            var widths = head.map(function (h, ci) { var w = h.length; rows.forEach(function (row) { String(row[ci] == null ? "" : row[ci]).split("\n").forEach(function (ln) { w = Math.max(w, ln.length); }); }); return Math.min(Math.max(w + 3, 10), ci === 5 ? 70 : (ci === 6 ? 60 : 50)); });
+            var wrapBody = function (ri, ci) { return ri === 1 ? 3 : (ci === 6 ? 0 : 2); };   // the Link column is not wrapped (a wrapped URL makes every row tall)   // style 3 = bold white on dark blue, 2 = wrapped text
             var sum = [["Field Dependencies — summary", ""], ["Field", r0.field], ["Object", r0.object || "(not given)"], ["Result", vd.text], ["Confirmed places", String(r0.results.filter(function (r) { return !r.possible; }).length)], ["Possible places", String(r0.results.filter(function (r) { return r.possible; }).length)], ["Exported", new Date().toLocaleString()], ["Data space filter not applied to", (r0.scopeWide && r0.scopeWide.length) ? r0.scopeWide.join(", ") + " (scanned in all data spaces — this tool could not read their data space)" : "(applied everywhere)"], ["Scan was complete", (r0.cancelled || r0.warnings.length) ? "NO — see 'Not fully checked' below" : "Yes"], ["", ""], ["Not fully checked", ""]]
               .concat((r0.warnings.length ? r0.warnings : ["(nothing)"]).map(function (w) { return ["", w]; })).concat([["", ""], ["What was scanned", ""]]).concat(wuCore.ORDER.filter(function (k) { return r0.stats[k]; }).map(function (k) { var st = r0.stats[k]; return [wuCore.TYPES[k].label, "read " + st.read + " of " + st.listed + (st.failed > 0 ? ", " + st.failed + " failed" : "")]; }));
             var sumW = [Math.max.apply(null, sum.map(function (x) { return x[0].length; })) + 3, Math.min(110, Math.max.apply(null, sum.map(function (x) { return String(x[1]).length; })) + 3)];
