@@ -89,9 +89,10 @@ async function listAll(seg, sizeParam, space) {
   const rep = { field: FIELD, org: ORG, api: VER, spaces, found, notes };
   if (TF) {
     const toolN = fs.readFileSync(TF, "utf8").split(/\r?\n/).map(s => s.trim()).filter(Boolean), lc = s => String(s).toLowerCase();
-    const ref = found.map(f => lc(f.name)), tl = toolN.map(lc);
-    rep.missedByTool = found.filter(f => tl.indexOf(lc(f.name)) < 0 && tl.indexOf(lc(f.id)) < 0).map(f => f.type + ": " + f.name);
-    rep.extraInTool = toolN.filter(n => ref.indexOf(lc(n)) < 0 && !found.some(f => lc(f.id) === lc(n)));
+    const nz = x => lc(x).replace(/\s*->.*$/, "").replace(/__(dll|dlm|c|dll_)$/i, "").replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");   // stream "A-b" == DLO "A_b__dll"
+    const ref = found.map(f => nz(f.name)), tl = toolN.map(nz);
+    rep.missedByTool = found.filter(f => tl.indexOf(nz(f.name)) < 0 && tl.indexOf(nz(f.id)) < 0).map(f => f.type + ": " + f.name);
+    rep.extraInTool = toolN.filter(n => ref.indexOf(nz(n)) < 0 && !found.some(f => nz(f.id) === nz(n)));
     console.log("\nCOMPARISON with the tool (" + toolN.length + " names):\n  MATCH: " + (found.length - rep.missedByTool.length) + "\n  MISSED BY TOOL: " + rep.missedByTool.length + rep.missedByTool.map(x => "\n    - " + x).join("") + "\n  EXTRA IN TOOL (tool says used, REST text-search did not): " + rep.extraInTool.length + rep.extraInTool.map(x => "\n    - " + x).join(""));
     console.log("\nMISSED BY TOOL is a real gap — send it to me. EXTRA can be legitimate (e.g. stream mappings are not always in the stream definition body) — inspect each.");
   }
