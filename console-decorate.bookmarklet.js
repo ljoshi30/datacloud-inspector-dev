@@ -26169,6 +26169,7 @@ processJSON();
         return env.call(D.items, { filterName: filter, entityName: t.entity, pageSize: PAGE, layoutType: (filter === "__Recent" ? "SEARCH" : "LIST"), sortBy: null, getCount: false, enableRowActions: false, offset: offset }).then(function (r) {   // LIST + the view name is exactly what the list page itself sends (SEARCH ignores the view)
           if (r.state !== "SUCCESS") throw new Error(errMsg(r));
           var h = harvest(r.returnValue, t.prefix), fresh = 0, n = Object.keys(h).length;
+          if (spaceOf && r.cache) { var sp0 = spacesIn(r.cache); Object.keys(sp0).forEach(function (id) { spaceOf[id] = sp0[id]; }); }   // data space of each row, from the list call's own record data
           Object.keys(h).forEach(function (id) { if (!(id in all)) { all[id] = h[id]; fresh++; } else if (!all[id] && h[id]) all[id] = h[id]; });
           if (offset + n >= PAGE_CAP && n && fresh) { truncated = true; return; }
           if (!fresh || !n) return;   // keep going until a page adds nothing new — the server may return fewer rows per page than we ask for
@@ -26523,6 +26524,10 @@ processJSON();
           })();
         });
       }
+      function wuRecCache(j) {   // the page's own list call returns row data in the response context ($Record), not in returnValue — hand that on too
+        try { var g = (j.context && j.context.globalValueProviders) || []; for (var i = 0; i < g.length; i++) if (g[i] && g[i].type === "$Record") return (g[i].values && g[i].values.records) || null; } catch (e) {}
+        return null;
+      }
       function wuSend(list, retried) {
         _auraQid = (_auraQid || 0) + 1; var q = _auraQid;
         var acts = list.map(function (a, i) { return { id: "dcwu-" + q + "-" + i + ";a", descriptor: a.descriptor, callingDescriptor: "UNKNOWN", params: a.params }; });
@@ -26535,7 +26540,7 @@ processJSON();
             if (/aura:invalidSession|INVALID_SESSION/i.test(txt) && txt.indexOf('"actions"') < 0) throw new Error("Session expired. Run any action in Salesforce first.");
             var j; try { j = JSON.parse(txt); } catch (e) { var er2 = new Error("Response was not JSON."); er2.transient = true; throw er2; }
             var by = {}; (j.actions || []).forEach(function (a) { by[a.id] = a; });
-            return acts.map(function (a) { var r = by[a.id]; return r ? { state: r.state, returnValue: r.returnValue, error: r.error } : { state: "MISSING" }; });
+            return acts.map(function (a) { var r = by[a.id]; return r ? { state: r.state, returnValue: r.returnValue, error: r.error, cache: wuRecCache(j) } : { state: "MISSING" }; });
           });
       }
       var wuCore = dcWhereUsedCore({

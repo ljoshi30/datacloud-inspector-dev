@@ -115,6 +115,14 @@ function mk(over) {
     r2 = await core(mk(ov2)).scan({ field: F, object: O, dataSpace: "TDI", types: ["segment"] });
     ok("no space info in list → scans ALL and says so", r2.stats.segment.listed === 2 && r2.notes.some(n => /does not say which data space/.test(n)));
     ok("…and the result carries scopeWide so the UI can warn", Array.isArray(r2.scopeWide) && r2.scopeWide.indexOf("Segments") >= 0, JSON.stringify(r2.scopeWide));
+    { // shape of the Identity Resolution page's own getItems reply: ids in returnValue, row data in the $Record cache
+      const IR = ["1irKh000000oLqTIAU", "1irKh000000wkBSIAY"], NM = { [IR[0]]: "TDI", [IR[1]]: "default" };
+      const rec = id => ({ IdentityResolution: { isPrimary: true, record: { apiName: "IdentityResolution", id, fields: { DataSpace: { displayValue: NM[id], value: { apiName: "DataSpace", fields: { Name: { displayValue: null, value: NM[id] } } } }, Name: { displayValue: null, value: "n" } } } } });
+      const ovI = (d, p) => { if (/postListRecordsByName/.test(d)) return { state: "ERROR", error: [{ message: "no" }] };
+        if (/getItems/.test(d)) return { state: "SUCCESS", returnValue: { recordIdActionsList: IR.map(recordId => ({ recordId })), hasMoreData: false }, cache: { [IR[0]]: rec(IR[0]), [IR[1]]: rec(IR[1]) } }; return null; };
+      const ri = await core(mk(ovI)).scan({ field: F, object: O, dataSpace: "TDI", types: ["ir"] });
+      ok("IR: data space read from the list call's record cache -> only TDI one scanned", ri.stats.ir.listed === 1, JSON.stringify(ri.stats.ir) + " " + ri.notes.join(" | "));
+      ok("IR: no 'not applied' warning", ri.scopeWide.length === 0, JSON.stringify(ri.scopeWide)); }
     const ov3 = (d, p) => { if (!/postListRecordsByName/.test(d)) return null; return p.listViewApiName === "All_MarketSegments" ? { state: "ERROR", error: [{ message: "x" }] } : null; };
     r2 = await core(mk(ov3)).scan({ field: F, object: O, dataSpace: "", types: ["segment"] });
     ok("All view unreadable → warns and falls back", r2.warnings.some(w => /could not be read here/.test(w)) && r2.stats.segment.listed >= 1, r2.warnings.join(" | ")); }
