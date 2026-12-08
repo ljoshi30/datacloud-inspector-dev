@@ -26597,6 +26597,21 @@ processJSON();
           }
           return next();
         }, function () {}).then(function () {
+          // Where the org's own DataSpace list gave nothing, learn the data spaces from places that state them for certain:
+          // (1) every option of the page's own Data Space picker(s); (2) the Data Space of each row in the Identity Resolution /
+          // Calculated Insight / Segment lists (the same list calls the scan makes). Nothing is guessed.
+          if (Object.keys(found).length) return;
+          try { eachElement(document, function (el) { var t = tagOf(el); if (t !== "lightning-combobox" && t !== "lightning-base-combobox" && t !== "lightning-select" && t.indexOf("data-space") < 0) return;
+            var lbl = ""; try { lbl = String(el.label || el.getAttribute("label") || el.getAttribute("aria-label") || ""); } catch (e) {}
+            if (!/data\s*-?\s*space/i.test(lbl)) return;
+            var os = null; try { os = el.options; } catch (e) {}
+            (os || []).forEach(function (o) { var v = o && (o.value || o.name || o.apiName); if (typeof v === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(v)) found[v] = found[v] || String(o.label || ""); }); }); } catch (e) {}
+          function fromCache(c) { (function walk(o, d) { if (!o || typeof o !== "object" || d > 14) return; if (Array.isArray(o)) { o.forEach(function (x) { walk(x, d + 1); }); return; }
+            var f = o.fields; if (f && typeof f === "object" && f.DataSpace) { var ds = f.DataSpace, v = ds.value, nm = (v && typeof v === "object" && v.fields && v.fields.Name) ? (v.fields.Name.value != null ? v.fields.Name.value : v.fields.Name) : (typeof v === "string" ? v : ""); if (typeof nm === "string" && nm && !/^0[A-Za-z0-9]{14,17}$/.test(nm)) found[nm] = found[nm] || ""; }
+            for (var k in o) walk(o[k], d + 1); })(c, 0); }
+          var srcs = [["IdentityResolution", "All_IdentityResolutions"], ["MktCalculatedInsight", "All_MktCalculatedInsights"], ["MarketSegment", "All_MarketSegments"]];
+          return Promise.all(srcs.map(function (sv) { return wuPost([{ descriptor: "serviceComponent://ui.force.components.controllers.lists.listViewDataManager.ListViewDataManagerController/ACTION$getItems", params: { filterName: sv[1], entityName: sv[0], pageSize: 50, layoutType: "LIST", sortBy: null, getCount: false, enableRowActions: false, offset: 0 } }]).then(function (x) { if (x[0].state === "SUCCESS") { listOk = true; fromCache(x[0].cache); } }, function () {}); }));
+        }).then(function () {
           try { if (_auraSniff && _auraSniff.dataSpace) found[_auraSniff.dataSpace] = found[_auraSniff.dataSpace] || ""; } catch (e) {}
           var arr = Object.keys(found).sort(function (a, b) { return a.localeCompare(b); }).map(function (n) { return { name: n, label: found[n] }; });
           if (listOk) _wuSpaces = arr;   // a failed lookup is NOT remembered — the next open/scan asks again
