@@ -25821,7 +25821,7 @@ processJSON();
     // worker writes the doc server-side. Used ONLY after we've LEARNED this org blocks the silent write
     // (so permissive orgs never see a tab). window.open must fire synchronously on the click gesture.
     var PING_ENABLED  = true;      // LIVE — silent Firestore write (no tab). Opt-out + per-feature/day throttle still apply.
-    var PING_VERSION  = "1.2.765"; // replaced per build by build.js (coarse, not identifying)
+    var PING_VERSION  = "1.2.766"; // replaced per build by build.js (coarse, not identifying)
     // Which build is this ping coming from? Public build keeps "public"; the @strip block below
     // overrides it to "dev" ONLY in the full/dev build (strip removes the override for public).
     var PING_BUILD    = "public";
@@ -26614,7 +26614,7 @@ processJSON();
         }).then(function () {
           try { if (_auraSniff && _auraSniff.dataSpace) found[_auraSniff.dataSpace] = found[_auraSniff.dataSpace] || ""; } catch (e) {}
           var arr = Object.keys(found).sort(function (a, b) { return a.localeCompare(b); }).map(function (n) { return { name: n, label: found[n] }; });
-          if (listOk) _wuSpaces = arr;   // a failed lookup is NOT remembered — the next open/scan asks again
+          if (listOk && arr.length) _wuSpaces = arr;   // a failed lookup is NOT remembered — the next open/scan asks again
           _wuSpacesP = null; return arr;
         }, function (e) { _wuSpacesP = null; throw e; });
         return _wuSpacesP;
@@ -26663,7 +26663,18 @@ processJSON();
         }
         dsSel.onchange = function () { if (dsSel.value === "__all__") { dIn.style.display = "none"; dIn.value = "__all__"; } else if (dsSel.value === "__other__") { dIn.style.display = ""; dIn.value = ""; dIn.focus(); } else { dIn.style.display = "none"; dIn.value = dsSel.value; } };
         dsFill([], dIn.value);
-        wuLoadSpaces().then(function (list) { dsFill(list, dIn.value); }, function () {});
+        var _dsTries = 0, _dsTimer = null;
+        function loadDs(why) {   // fill the dropdown; if it came back empty (session not ready yet / lookup failed) ask again — now, in a few seconds, and whenever the dropdown is opened
+          return wuLoadSpaces().then(function (list) {
+            if (list.length) { dsFill(list, dIn.value); dsSel.title = dsSel.title.replace(/ \[.*\]$/, ""); return; }
+            if (_dsTries++ < 4) { clearTimeout(_dsTimer); _dsTimer = setTimeout(function () { loadDs("retry"); }, 2500 * _dsTries); }
+          }, function (e) {
+            if (_dsTries++ < 4) { clearTimeout(_dsTimer); _dsTimer = setTimeout(function () { loadDs("retry"); }, 2500 * _dsTries); }
+            dsSel.title = dsSel.title.replace(/ \[.*\]$/, "") + " [list not loaded: " + String(e && e.message || e).slice(0, 120) + "]";
+          });
+        }
+        loadDs("open");
+        dsSel.addEventListener("mousedown", function () { if (dsSel.options.length <= 2) { _dsTries = 0; loadDs("click"); } });
         fIn.title = "The field API name to look for, for example Email__c. Matches that exact name only (upper/lower case does not matter); a partly similar name is not a match.";
         oIn.title = "Optional. The Data Model Object (or other object) the field belongs to, for example UnifiedIndividual__dlm. Use it when several objects share the same field name: places that do not show this object are listed under \"Possible\" instead of as confirmed.";
         dIn.title = "Type the data space API name exactly as it is in your org.";
