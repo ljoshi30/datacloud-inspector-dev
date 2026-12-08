@@ -150,6 +150,15 @@ function mk(over) {
     const r11 = await core(mk(ov)).scan({ field: F, object: O, dataSpace: "", types: ["activation"] });
     ok("all 22 activations listed (page's call), not just the 2 the ui-api list gives", r11.stats.activation.listed === 22, JSON.stringify(r11.stats.activation));
     ok("getItems is sent with the LIST layout + the All view (what the page sends)", seenLayouts.indexOf("LIST:All_MarketSegmentActivations") >= 0 && seenLayouts.every(x => !/^SEARCH:All_/.test(x)), seenLayouts.join()); }
+  { // chosen space IS the real one: mappings stored in OTHER spaces must not count
+    const DSX = DS[0], mk2 = (spaceWithMap) => (d, p) => { if (/getDataModelingInfoWithDataSpace/.test(d)) return { state: "SUCCESS", returnValue: { info: { dataSpaceName: "TDI", other: 1 } } };
+      if (!/getDSE/.test(d)) return null;
+      return { state: "SUCCESS", returnValue: { m: p.dataSpaceName === spaceWithMap && p.recordId === DSX ? [{ source: { entityName: "DLO_x__dll", fieldName: "a" }, target: { entityName: O, fieldName: F } }] : [] } }; };
+    const only = await core(mk(mk2("default"))).scan({ field: F, object: O, dataSpace: "TDI", allSpaces: ["TDI", "default"], types: ["mapping"] });
+    ok("mapping stored only in ANOTHER data space is NOT reported when TDI is chosen", only.results.every(r => r.id !== DSX), JSON.stringify(only.results.map(r => r.id)));
+    ok("…and the mapping scan is then reported as filtered (no 'not applied' for it)", only.scopeWide.indexOf("Data Stream mappings") < 0, JSON.stringify(only.scopeWide));
+    const inn = await core(mk(mk2("TDI"))).scan({ field: F, object: O, dataSpace: "TDI", allSpaces: ["TDI", "default"], types: ["mapping"] });
+    ok("mapping stored IN the chosen data space is reported", inn.results.some(r => r.id === DSX), JSON.stringify(inn.results.map(r => r.id))); }
   { const ov = (d, p) => { if (/getDataModelingInfoWithDataSpace/.test(d)) return { state: "SUCCESS", returnValue: { info: { dataSpaceName: "TDI", other: 1 } } };
       if (!/getDSE/.test(d)) return null;
       return { state: "SUCCESS", returnValue: { m: p.dataSpaceName === "TDI" && p.recordId === DS[0] ? [{ source: { entityName: "DLO_x__dll", fieldName: "a" }, target: { entityName: O, fieldName: F } }] : [] } }; };

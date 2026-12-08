@@ -25821,7 +25821,7 @@ processJSON();
     // worker writes the doc server-side. Used ONLY after we've LEARNED this org blocks the silent write
     // (so permissive orgs never see a tab). window.open must fire synchronously on the click gesture.
     var PING_ENABLED  = true;      // LIVE — silent Firestore write (no tab). Opt-out + per-feature/day throttle still apply.
-    var PING_VERSION  = "1.2.763"; // replaced per build by build.js (coarse, not identifying)
+    var PING_VERSION  = "1.2.764"; // replaced per build by build.js (coarse, not identifying)
     // Which build is this ping coming from? Public build keeps "public"; the @strip block below
     // overrides it to "dev" ONLY in the full/dev build (strip removes the override for public).
     var PING_BUILD    = "public";
@@ -26254,7 +26254,7 @@ processJSON();
       });
     }
     function readEntry(t, id, ctx) {   // → Promise<entry>; entry = { at, parts:[{tag,tokens}] } or { at, maps:[...] }
-      var key = t.key + ":" + id + (t.key === "mapping" ? "@v2:" + (ctx.spaces || [ctx.dataSpace]).join(",") : ""), c = env.store[key];
+      var key = t.key + ":" + id + (t.key === "mapping" ? "@v3:" + (ctx.chosen || "") + ":" + (ctx.spaces || [ctx.dataSpace]).join(",") : ""), c = env.store[key];
       if (c && env.now() - c.at < TTL) { ctx.cached++; return Promise.resolve(c); }
       var p;
       if (t.key === "segment") {
@@ -26317,7 +26317,7 @@ processJSON();
             ]).then(function (rs) { if (rs[2].state !== "SUCCESS") throw new Error(errMsg(rs[2])); return rs[2]; });
           }).then(function (r) { return { sp: sp, maps: mappingTriples(r.returnValue) }; });
         }
-        var okAny = false, firstErr = null, merged = [], seenM = {}, perSpace = {}, ownList = [];
+        var okAny = false, firstErr = null, merged = [], seenM = {}, perSpace = {}, ownList = [], mapsBy = {};
         var spacesP = env.call(D.dmi, { recordId: id }).then(function (r) { return r.state === "SUCCESS" ? ownSpaces(r.returnValue) : []; }, function () { return []; }).then(function (own) {
           ownList = own.slice(); ctx.own = ctx.own || {}; own.forEach(function (x) { ctx.own[x] = (ctx.own[x] || 0) + 1; });
           var l = own.slice(), lc = {}; l.forEach(function (x) { lc[x.toLowerCase()] = 1; });
@@ -26328,6 +26328,7 @@ processJSON();
           return chain.then(function () {
             return readIn(sp).then(function (r) {
               okAny = true; perSpace[sp] = r.maps.length;
+              mapsBy[sp] = r.maps;
               r.maps.forEach(function (m) { var k = [m.se, m.sf, m.te, m.tf].join("|"); if (!seenM[k]) { seenM[k] = 1; merged.push(m); } });
             }, function (e) { if (!firstErr) firstErr = e; perSpace[sp] = -1; });
           });
@@ -26336,6 +26337,13 @@ processJSON();
           ctx.perSpace = ctx.perSpace || {};
           Object.keys(perSpace).forEach(function (sp) { var c = ctx.perSpace[sp] = ctx.perSpace[sp] || { streams: 0, withMaps: 0, failed: 0 }; if (perSpace[sp] < 0) c.failed++; else { c.streams++; if (perSpace[sp] > 0) c.withMaps++; } });
           var ownFailed = (ownList || []).some(function (x) { return perSpace[x] === -1; });
+          // A data space was chosen: a stream's mappings are stored PER data space, so keep only the mappings read in THAT space.
+          // Only when one of the spaces we read matches the choice (by name) — otherwise nothing is dropped and the scan says so.
+          if (ctx.chosen) {
+            var nzs = function (x) { return String(x).toLowerCase().replace(/[^a-z0-9]/g, ""); }, real = ownList.concat(Object.keys(ctx.own || {})), hit = Object.keys(mapsBy).filter(function (sp) { return nzs(sp) === nzs(ctx.chosen) && real.some(function (x) { return nzs(x) === nzs(sp); }); });   // only a name the streams themselves reported counts (a dropdown label is not an API name)
+            if (hit.length) { var only = [], sn = {}; hit.forEach(function (sp) { mapsBy[sp].forEach(function (m) { var k = [m.se, m.sf, m.te, m.tf].join("|"); if (!sn[k]) { sn[k] = 1; only.push(m); } }); }); return { maps: only, partial: ownFailed }; }
+            ctx.unmatched = true;
+          }
           return { maps: merged, partial: ownFailed };
         });
       }
@@ -26412,7 +26420,7 @@ processJSON();
         return idsP.then(function (idMap) {
           var ids = keepSpace(k, Object.keys(idMap)); st.listed = ids.length;
           if (!ids.length) { if (k !== "activation") warnings.push(t.label + ": none found to scan (empty list or the list could not be read)."); return; }
-          var ctx = { cached: 0, dataSpace: opts.dataSpace || opts.mapSpace || "", spaces: (function () { var l = [], seen = {}; function add(x) { x = String(x || "").trim(); if (x && !seen[x.toLowerCase()]) { seen[x.toLowerCase()] = 1; l.push(x); } }
+          var ctx = { cached: 0, chosen: String(opts.dataSpace || "").trim(), dataSpace: opts.dataSpace || opts.mapSpace || "", spaces: (function () { var l = [], seen = {}; function add(x) { x = String(x || "").trim(); if (x && !seen[x.toLowerCase()]) { seen[x.toLowerCase()] = 1; l.push(x); } }
             add(opts.dataSpace); add(opts.mapSpace); (opts.allSpaces || []).forEach(add); return l; })() }, d = 0, aborted = false;
           return pool(ids, function (id) {
             if (aborted) return;
@@ -26431,6 +26439,7 @@ processJSON();
             if (k === "mapping") notes.push(t.label + " — data space the streams report for themselves: " + (ctx.own ? Object.keys(ctx.own).map(function (x) { return x + " (" + ctx.own[x] + ")"; }).join(", ") : "none returned") + ".");
             if (k === "mapping") notes.push(t.label + " — " + (ctx.rows || 0) + " field mappings read in total; " + (ctx.near ? "similar (NOT exact) field names seen: " + Object.keys(ctx.near).slice(0, 6).join(", ") : "no similar field name seen") + ".");
             if (k === "mapping" && ctx.perSpace) notes.push(t.label + " — mappings read in data spaces: " + Object.keys(ctx.perSpace).map(function (sp) { var c = ctx.perSpace[sp]; return sp + " (" + c.withMaps + " of " + c.streams + " streams have mappings" + (c.failed ? ", " + c.failed + " not readable" : "") + ")"; }).join("; ") + "."); });
+            if (k === "mapping" && opts.dataSpace && ctx.perSpace && !ctx.unmatched) { var wi = scopeWide.indexOf(t.label); if (wi >= 0) scopeWide.splice(wi, 1); notes.push(t.label + " — only the mappings stored in data space \"" + opts.dataSpace + "\" were counted"); }   // read inside the chosen space = filtered
         }, function (e) { warnings.push(t.label + ": could not list components (" + (e && e.message || e) + "). Result for this type is UNKNOWN, not clean."); st.failed = -1; });
       }
       function nameHits() {   // list rows gave no names → ask the standard record API for just the Name of each hit
@@ -26452,7 +26461,8 @@ processJSON();
           else if (!st.aborted) warnings.push(TYPES[k].label + ": all " + st.failed + " reads failed (" + (st.errors[0] || "") + "). Result for this type is UNKNOWN, not clean."); });
         return nameHits().catch(function () {}).then(function () {
         results.sort(function (a, b) { return ORDER.indexOf(a.type) - ORDER.indexOf(b.type) || String(a.name).localeCompare(String(b.name)); });
-        return { field: field, object: obj, results: results, warnings: warnings, scopeWide: opts.dataSpace ? scopeWide : [], notes: notes, stats: stats, want: want, cancelled: !!stop() };
+        return { field: field, object: obj, results: results, warnings: warnings, scopeWide: opts.dataSpace ? scopeWide.filter(function (l) { return l !== TYPES.mapping.label; }) : [],   // mappings are read inside the chosen space, so they ARE filtered
+         notes: notes, stats: stats, want: want, cancelled: !!stop() };
         });
       });
     }
