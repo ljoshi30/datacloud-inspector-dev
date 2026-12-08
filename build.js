@@ -261,7 +261,7 @@ function makeHtml(hrefSafe, includeDev, buildId) {
       </details>`;
   }
   const chips = ["DLO &rarr; DMO Mapping Canvas", "Data Stream", "DLO", "DMO"].concat(includeDev ? [] : ["Data Explorer", "Segment", "Activation", "Open in New Tab"])
-    .concat(includeDev ? ["Data Graph", "Formula fields", "Identity Resolution", "Data Explorer", "Query Editor", "Compare CSVs", "Segment", "Activation", "Data Space Filters", "Data Transform", "Data Model (ERD)", "Open in New Tab"] : [])
+    .concat(includeDev ? ["Data Graph", "Formula fields", "Identity Resolution", "Data Explorer", "Query Editor", "Compare CSVs", "Segment", "Activation", "Data Space Filters", "Data Transform", "Data Model (ERD)", "Field Dependencies", "Open in New Tab"] : [])
     .map(c => `<span class="chip">${c}</span>`).join("");
 
   const sharedRows =
@@ -410,7 +410,16 @@ function makeHtml(hrefSafe, includeDev, buildId) {
       "<li>Generates a copyable <b>Mermaid</b> ERD you can paste into Lucidchart, draw.io, GitHub, or any Markdown doc.</li>" +
       "<li>Includes a <b>cardinality legend</b> (one-to-many, etc.) so relationships read clearly.</li>" +
       "<li><b>Searchable entity cards</b> &mdash; look up any object and see everything it connects to.</li>" +
-      "</ul>");
+      "</ul>") +
+    acc("&#128269;", "Field Dependencies (where is this field used?)", ["Read-only"],
+      "<p><b>The gap:</b> before you rename or delete a field there is no single place in Data Cloud that tells you what depends on it.</p>" +
+      "<ul>" +
+      "<li>On a DMO page, type a field API name and press <b>Scan</b>. It reads every <b>Segment</b>, <b>Identity Resolution</b> ruleset, <b>Calculated Insight</b>, <b>Activation</b> and <b>Data Stream mapping</b> and lists each place the field is used.</li>" +
+      "<li>Pick a <b>data space</b> to look only inside it, or leave &ldquo;All data spaces&rdquo;. If the tool cannot apply your choice to a feature, it says so on screen &mdash; it never quietly widens the search.</li>" +
+      "<li>Never reports a false &ldquo;clean&rdquo;: anything it could not read is shown as <b>not fully checked</b>, with the reason.</li>" +
+      "<li><b>Download Excel</b> saves the results (with a Summary sheet) to share or attach to a change request.</li>" +
+      "</ul>" +
+      "<span class=\"gi\">Read-only: it opens definitions the same way the Salesforce screens do and changes nothing in your org. It runs no Data Cloud queries.</span>");
   const newTabRow =
     acc("&#128194;", "Open in New Tab (lists &amp; nav)", ["&#10697;"],
       "<p><b>The gap:</b> most Data Cloud list rows and menu items aren&rsquo;t real links &mdash; the name runs a script, so right-click &rarr; &ldquo;Open in new tab&rdquo; does nothing and you end up duplicating the whole tab.</p>" +
