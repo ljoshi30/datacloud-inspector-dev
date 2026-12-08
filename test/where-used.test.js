@@ -114,6 +114,7 @@ function mk(over) {
     const ov2 = (d, p) => { if (!/postListRecordsByName/.test(d)) return null; return p.listViewApiName === "All_MarketSegments" ? { state: "SUCCESS", returnValue: { count: 2, nextPageToken: null, records: SEG.map(id => ({ id, fields: { Name: { value: "s" } } })) } } : null; };
     r2 = await core(mk(ov2)).scan({ field: F, object: O, dataSpace: "TDI", types: ["segment"] });
     ok("no space info in list → scans ALL and says so", r2.stats.segment.listed === 2 && r2.notes.some(n => /does not say which data space/.test(n)));
+    ok("…and the result carries scopeWide so the UI can warn", Array.isArray(r2.scopeWide) && r2.scopeWide.indexOf("Segments") >= 0, JSON.stringify(r2.scopeWide));
     const ov3 = (d, p) => { if (!/postListRecordsByName/.test(d)) return null; return p.listViewApiName === "All_MarketSegments" ? { state: "ERROR", error: [{ message: "x" }] } : null; };
     r2 = await core(mk(ov3)).scan({ field: F, object: O, dataSpace: "", types: ["segment"] });
     ok("All view unreadable → warns and falls back", r2.warnings.some(w => /could not be read here/.test(w)) && r2.stats.segment.listed >= 1, r2.warnings.join(" | ")); }

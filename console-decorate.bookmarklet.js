@@ -26362,12 +26362,12 @@ processJSON();
       if (field && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(field)) return Promise.reject(new Error("\"" + field + "\" is not a valid field API name (letters, digits and underscores only, e.g. Email__c)."));
       var want = (opts.types && opts.types.length ? opts.types : ORDER).filter(function (k) { return TYPES[k]; });
       var stop = opts.isCancelled || function () { return false; }, prog = opts.onProgress || function () {};
-      var results = [], warnings = [], notes = [], stats = {}, segIds = null, spaceBy = { segment: {}, ir: {}, ci: {}, activation: {}, mapping: {} };
+      var results = [], warnings = [], notes = [], stats = {}, segIds = null, spaceBy = { segment: {}, ir: {}, ci: {}, activation: {}, mapping: {} }, scopeWide = [];
       function keepSpace(k, ids, quiet) {   // only items of the chosen data space (the "All" list holds every data space); "" = no filter
         var space = String(opts.dataSpace || "").toLowerCase(), sp = spaceBy[k];
         if (!space) return ids;
         var known = ids.filter(function (id) { return sp[id] != null; });
-        if (!known.length) { if (!quiet) notes.push(TYPES[k].label + " — this list does not say which data space each item is in, so ALL items are scanned (no data space filter possible)."); return ids; }
+        if (!known.length) { if (!quiet && scopeWide.indexOf(TYPES[k].label) < 0) scopeWide.push(TYPES[k].label); if (!quiet) notes.push(TYPES[k].label + " — this list does not say which data space each item is in, so ALL items are scanned (no data space filter possible)."); return ids; }
         var kept = ids.filter(function (id) { return sp[id] == null || String(sp[id]).toLowerCase() === space; });
         var unknown = ids.filter(function (id) { return sp[id] == null; }).length;
         if (!quiet) notes.push(TYPES[k].label + " — data space \"" + opts.dataSpace + "\": " + (kept.length - unknown) + " of " + ids.length + " items belong to it" + (unknown ? "; " + unknown + " show no data space and are scanned too" : "") + ".");
@@ -26451,7 +26451,7 @@ processJSON();
           else if (!st.aborted) warnings.push(TYPES[k].label + ": all " + st.failed + " reads failed (" + (st.errors[0] || "") + "). Result for this type is UNKNOWN, not clean."); });
         return nameHits().catch(function () {}).then(function () {
         results.sort(function (a, b) { return ORDER.indexOf(a.type) - ORDER.indexOf(b.type) || String(a.name).localeCompare(String(b.name)); });
-        return { field: field, object: obj, results: results, warnings: warnings, notes: notes, stats: stats, want: want, cancelled: !!stop() };
+        return { field: field, object: obj, results: results, warnings: warnings, scopeWide: opts.dataSpace ? scopeWide : [], notes: notes, stats: stats, want: want, cancelled: !!stop() };
         });
       });
     }
@@ -26684,7 +26684,7 @@ processJSON();
             var rows = [head].concat(r0.results.map(function (r) { return [r.typeLabel, String(r.name), r.id, r.space || "", r.possible ? "Possible (object not shown)" : "Confirmed", r.details.join("\n"), location.origin + r.url]; }));
             var widths = head.map(function (h, ci) { var w = h.length; rows.forEach(function (row) { String(row[ci] == null ? "" : row[ci]).split("\n").forEach(function (ln) { w = Math.max(w, ln.length); }); }); return Math.min(Math.max(w + 3, 10), ci === 5 ? 70 : 50); });
             var wrapBody = function (ri, ci) { return ri === 1 ? 3 : 2; };   // style 3 = bold white on dark blue, 2 = wrapped text
-            var sum = [["Field Dependencies — summary", ""], ["Field", r0.field], ["Object", r0.object || "(not given)"], ["Result", vd.text], ["Confirmed places", String(r0.results.filter(function (r) { return !r.possible; }).length)], ["Possible places", String(r0.results.filter(function (r) { return r.possible; }).length)], ["Exported", new Date().toLocaleString()], ["Scan was complete", (r0.cancelled || r0.warnings.length) ? "NO — see 'Not fully checked' below" : "Yes"], ["", ""], ["Not fully checked", ""]]
+            var sum = [["Field Dependencies — summary", ""], ["Field", r0.field], ["Object", r0.object || "(not given)"], ["Result", vd.text], ["Confirmed places", String(r0.results.filter(function (r) { return !r.possible; }).length)], ["Possible places", String(r0.results.filter(function (r) { return r.possible; }).length)], ["Exported", new Date().toLocaleString()], ["Data space filter not applied to", (r0.scopeWide && r0.scopeWide.length) ? r0.scopeWide.join(", ") + " (scanned across all data spaces)" : "(applied everywhere)"], ["Scan was complete", (r0.cancelled || r0.warnings.length) ? "NO — see 'Not fully checked' below" : "Yes"], ["", ""], ["Not fully checked", ""]]
               .concat((r0.warnings.length ? r0.warnings : ["(nothing)"]).map(function (w) { return ["", w]; })).concat([["", ""], ["What was scanned", ""]]).concat(wuCore.ORDER.filter(function (k) { return r0.stats[k]; }).map(function (k) { var st = r0.stats[k]; return [wuCore.TYPES[k].label, "read " + st.read + " of " + st.listed + (st.failed > 0 ? ", " + st.failed + " failed" : "")]; }));
             var sumW = [Math.max.apply(null, sum.map(function (x) { return x[0].length; })) + 3, Math.min(110, Math.max.apply(null, sum.map(function (x) { return String(x[1]).length; })) + 3)];
             var sumStyle = function (ri, ci) { if (ri === 1) return 3; if (ci === 0 && sum[ri - 1] && (sum[ri - 1][0] || "") && ri > 1) return 1; return ci === 1 ? 2 : null; };
@@ -26760,6 +26760,7 @@ processJSON();
             drawRows(poss, pd, true); out.appendChild(pd);
           }
           if (wdet) out.appendChild(wdet);
+          if (res.scopeWide && res.scopeWide.length) out.appendChild(el("div", "margin:8px 0;border:1px solid #1e3a8a;background:#0b1530;border-radius:8px;padding:8px 12px;color:#93c5fd;font-size:12px;", "ℹ Data space filter could NOT be applied to: " + res.scopeWide.join(", ") + ". Salesforce does not tell this tool which data space those items belong to, so they were scanned across ALL data spaces — a place listed under them may belong to a different data space than the one you chose."));
           out.appendChild(det);
         }
         go.onclick = function () {
