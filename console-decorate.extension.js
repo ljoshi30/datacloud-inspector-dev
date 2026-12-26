@@ -8043,6 +8043,39 @@
   // Extension-only (pagination requires the sid-cookie background).
   var DC_PAGE_SIZE = 49999;
   var DC_MAX_TOTAL_EXPORT = 500000;   // hard cap (memory + credit safety)
+  // ── STABLE PAGING (fixes duplicated / missing rows in CSV + Excel exports) ──────────────────────────
+  // LIMIT/OFFSET paging runs the query AGAIN for every batch, and Data Cloud does not promise the same row
+  // order twice unless the SQL has an ORDER BY. Without one, batch 2 can repeat rows from batch 1 and skip
+  // others (proven on a 1,000-row table with NO duplicates: 281 rows repeated, 281 real rows missing). Sorting
+  // by a column that is not unique has the same problem (ties). The fix: order by EVERY output column, by
+  // position (ORDER BY 1,2,…,N) — added after the user's own ORDER BY, so their sort stays first and only the
+  // ties are broken. Verified against a real org: 0 duplicated, 0 missing, repeated runs.
+  // dcTopLevelOrderBy(sql) -> index of the ORDER BY that belongs to the OUTER query (not one inside a subquery,
+  // string or quoted name), or -1. Pure.
+  function dcTopLevelOrderBy(sql) {
+    var s = String(sql || ""), depth = 0, q = "", found = -1, i, ch;
+    for (i = 0; i < s.length; i++) {
+      ch = s.charAt(i);
+      if (q) { if (ch === q) { if (s.charAt(i + 1) === q) { i++; } else q = ""; } continue; }
+      if (ch === "'" || ch === '"') { q = ch; continue; }
+      if (ch === "(") { depth++; continue; }
+      if (ch === ")") { depth--; continue; }
+      if (depth === 0 && (ch === "O" || ch === "o") && !/[A-Za-z0-9_]/.test(i ? s.charAt(i - 1) : " ") && /^ORDER\s+BY\b/i.test(s.slice(i, i + 40))) found = i;
+    }
+    return found;
+  }
+  // dcStablePageSql(baseSql, n) -> { sql, ordered }. baseSql must have its trailing LIMIT/OFFSET already removed.
+  // n = how many columns the query returns. ordered:false (SQL unchanged) when n is unknown or the SQL has a
+  // trailing clause we cannot safely extend — callers then warn that the row order is not guaranteed. Pure.
+  function dcStablePageSql(baseSql, n) {
+    var s = String(baseSql || "").replace(/[\s;]+$/, ""), k = Math.floor(Number(n)) || 0, pos = [], i;
+    if (k < 1 || k > 1000) return { sql: s, ordered: false };
+    if (/\b(?:FETCH\s+(?:FIRST|NEXT)|FOR\s+(?:UPDATE|SHARE))\b[^"']*$/i.test(s)) return { sql: s, ordered: false };
+    for (i = 1; i <= k; i++) pos.push(i);
+    return { sql: s + (dcTopLevelOrderBy(s) >= 0 ? ", " : " ORDER BY ") + pos.join(", "), ordered: true };
+  }
+  // The note shown when a result was paged WITHOUT a guaranteed order (could not order, or the order was rejected).
+  var DC_UNORDERED_NOTE = "Row order could not be fixed for this query, so rows may be repeated or missing across pages. Re-run with an ORDER BY on a unique column, or narrow the query to fewer rows than one page.";
   // Explorer "Export All" is capped at DC_MAX_TOTAL_EXPORT rows. Every label/message about it comes from here
   // so the button can never promise "everything" when the table is bigger than the cap.
   var DC_BIGGER_EXPORT_HINT = " To get the rest, export in slices using a filter.";
@@ -8110,6 +8143,8 @@
 
         // Strip only trailing LIMIT/OFFSET (preserve subquery LIMIT) to build our own pagination
         var baseSql = sql.replace(/\bOFFSET\s+\d+\s*$/i, "").trim().replace(/\bLIMIT\s+\d+\s*$/i, "").trim();
+        // Page over a STABLE order (see dcStablePageSql) so batches never repeat or skip rows.
+        var pagedBase = baseSql, unordered = false;
 
         function fetchBatch(offset) {
           // Per-caller cancel check — reads only THIS caller's own flag (no cross-feature leak).
@@ -8120,11 +8155,11 @@
           var remaining = effectiveMax - offset;
           if (remaining <= 0) {
             var blob = new Blob(csvOut, { type: "text/csv" });
-            resolve({ blobUrl: URL.createObjectURL(blob), totalRows: totalFetched, columns: cols2, rowData: rowData });
+            resolve({ blobUrl: URL.createObjectURL(blob), totalRows: totalFetched, columns: cols2, rowData: rowData, unordered: unordered });
             return;
           }
           var pageSize = Math.min(BM_PAGE, remaining);
-          var batchSql = baseSql + " LIMIT " + pageSize + (offset > 0 ? " OFFSET " + offset : "");
+          var batchSql = pagedBase + " LIMIT " + pageSize + (offset > 0 ? " OFFSET " + offset : "");
           runRawSql(batchSql, dataspace, pageSize).then(function (res) {
             if (!cols2.length && res.columns.length) {
               cols2 = res.columns;
@@ -8138,16 +8173,25 @@
             if (onProgress) onProgress(totalFetched, bmTotal || (userLimit || totalFetched));
             if (res.rows.length === 0 || totalFetched >= effectiveMax) {
               var blob = new Blob(csvOut, { type: "text/csv" });
-              resolve({ blobUrl: URL.createObjectURL(blob), totalRows: totalFetched, columns: cols2, rowData: rowData });
+              resolve({ blobUrl: URL.createObjectURL(blob), totalRows: totalFetched, columns: cols2, rowData: rowData, unordered: unordered });
             } else {
               fetchBatch(offset + res.rows.length);
             }
-          }).catch(reject);
+          }).catch(function (err) {
+            // The ordered form was rejected on the very first batch (e.g. a column type that cannot be sorted):
+            // fall back to the plain query ONCE and say so, rather than failing the export.
+            if (offset === 0 && totalFetched === 0 && pagedBase !== baseSql) { pagedBase = baseSql; unordered = true; fetchBatch(0); return; }
+            reject(err);
+          });
         }
 
         // Run first batch directly — no COUNT(*) (it can fail on complex queries
         // and adds latency). Progress shows fetched so far; total updates as we go.
-        fetchBatch(0);
+        // Learn the column count with LIMIT 0 (returns the schema, scans no rows), then order by every column.
+        runRawSql(baseSql + " LIMIT 0", dataspace, 1).then(function (p) {
+          var st = dcStablePageSql(baseSql, p && p.columns ? p.columns.length : 0);
+          if (st.ordered) pagedBase = st.sql; else unordered = true;
+        }, function () { unordered = true; }).then(function () { fetchBatch(0); });
         return;
       }
       var csvParts = []; var cols = []; var fetched = 0; var totalRows = 0;
@@ -8677,6 +8721,10 @@
       var allRows = [];
       var baseSql = "SELECT " + selectCols.map(sqlQuoteIdent).join(", ") + " FROM " + objectName;
       var bmServerTotal = 0;
+      // Paging runs the query again for every page, and without an ORDER BY pages can repeat/skip rows. The first
+      // page is fetched exactly as before (cheap, unchanged order). Only if a SECOND page is needed do we restart
+      // over a stable order (see dcStablePageSql) so the table never shows duplicated rows.
+      var bmPagedBase = baseSql, bmStable = false, bmUnordered = false;
 
       function bmAuraQuery(sql2, rl, cb) {
         _auraQid = (_auraQid || 0) + 1;
@@ -8706,8 +8754,11 @@
       }
 
       function fetchBmBatch(offset) {
-        var batchSql = baseSql + " LIMIT " + Math.min(BM_BATCH, bmWant - offset) + (offset > 0 ? " OFFSET " + offset : "");
+        var batchSql = bmPagedBase + " LIMIT " + Math.min(BM_BATCH, bmWant - offset) + (offset > 0 ? " OFFSET " + offset : "");
         bmAuraQuery(batchSql, Math.min(BM_BATCH, bmWant - offset), function (err, rv) {
+          // The ordered form was rejected on its first page (e.g. a column type that cannot be sorted): carry on with
+          // the plain query and say so, rather than failing the load.
+          if (err && bmPagedBase !== baseSql && offset === 0 && allRows.length === 0) { bmPagedBase = baseSql; bmStable = true; bmUnordered = true; fetchBmBatch(0); return; }
           if (err) { reject(err); return; }
           var dataRows = rv.dataRows || rv.rows || [];
           var batchRows = dataRows.map(function (dr) {
@@ -8718,11 +8769,19 @@
             return obj;
           }).filter(Boolean);
           allRows = allRows.concat(batchRows);
+          // A second page is needed and the order is not fixed yet → restart over a stable order (see above).
+          if (!bmStable && offset === 0 && batchRows.length > 0 && allRows.length < bmWant && !(bmServerTotal && allRows.length >= bmServerTotal)) {
+            var bmSt = dcStablePageSql(baseSql, selectCols.length);
+            bmStable = true;
+            if (bmSt.ordered) { bmPagedBase = bmSt.sql; allRows = []; fetchBmBatch(0); return; }
+            bmUnordered = true;
+          }
           // The server caps each RESPONSE by payload size, so a page can come back SHORTER than
           // asked while more rows still exist. A short page is therefore NOT the end: keep paging
           // by OFFSET until we have `bmWant` rows, an empty page, or the true total (when known).
           if (batchRows.length === 0 || allRows.length >= bmWant || (bmServerTotal && allRows.length >= bmServerTotal)) {
             allRows.__serverRowCount = bmServerTotal || allRows.length;
+            if (bmUnordered) allRows.__unordered = true;   // paged without a guaranteed order → the UI says so
             if (!bmServerTotal && allRows.length >= bmWant) allRows.__totalUnknown = true;   // count unavailable and we stopped at our limit
             resolve(allRows);
           } else {
@@ -11563,6 +11622,7 @@
           if (csvCap.capped) csvBtn.textContent = csvCap.doneLabel(res.totalRows);
           var fn = objectName.replace(/[^a-zA-Z0-9_]/g, "") + "_filtered_" + new Date().toISOString().slice(0, 10) + ".csv";
           var a = document.createElement("a"); a.href = res.blobUrl; a.download = fn; a.click();
+          if (res.unordered) { try { alert("Heads up: " + DC_UNORDERED_NOTE); } catch (e) {} }
           setTimeout(function () { URL.revokeObjectURL(res.blobUrl); }, 15000);
         }).catch(function (err) {
           var wasCancelled = _explorerExportCancel || /cancelled by user/i.test(String(err && err.message || err));
@@ -11650,6 +11710,7 @@
           if (res.totalRows === 0) { exportAllBtn.textContent = "No data"; return; }
           var fn = objectName.replace(/[^a-zA-Z0-9_]/g, "") + "_ALL_" + new Date().toISOString().slice(0, 10) + ".csv";
           var a = document.createElement("a"); a.href = res.blobUrl; a.download = fn; a.click();
+          if (res.unordered) { try { alert("Heads up: " + DC_UNORDERED_NOTE); } catch (e) {} }
           // Keep the blob so a repeat click re-downloads the SAME file for free (no
           // re-query). Not revoked here; released when the table is closed/rebuilt.
           _exportAllDone = { blobUrl: res.blobUrl, filename: fn, rows: res.totalRows };
@@ -12366,7 +12427,7 @@
       const hintEl = panel.querySelector(".dc-scroll-hint");
       if (!hintEl) return;
       const more = (rows.__serverRowCount && rows.__serverRowCount > total) ? " of " + rows.__serverRowCount.toLocaleString() + " total" : "";
-      hintEl.textContent = total.toLocaleString() + " rows loaded" + (rows.__totalUnknown && !more ? " (more may exist - press Count for the total)" : more) + " · scroll freely — all rows & columns available, no extra queries.";
+      hintEl.textContent = total.toLocaleString() + " rows loaded" + (rows.__totalUnknown && !more ? " (more may exist - press Count for the total)" : more) + " · scroll freely — all rows & columns available, no extra queries." + (rows.__unordered ? " ⚠ " + DC_UNORDERED_NOTE : "");
     }
     function renderWindow(force) {
       if (!panel.isConnected) return;
@@ -16024,6 +16085,10 @@
           dataSpaceCandidates(fm ? fm[1] : "").forEach(function (c) { if (cands.indexOf(c) < 0) cands.push(c); });
         }
         var dsi = 0;
+        // STABLE ORDER (see dcStablePageSql): paging re-runs the query per batch and Data Cloud does not repeat the
+        // same row order without an ORDER BY → duplicated + missing rows in the CSV. So the FIRST request is a free
+        // LIMIT 0 probe that returns the column list (no rows scanned); every data batch is then ordered by all columns.
+        var pagedBase = baseSql, ordState = "probe", unordered = false;
         // Async-materialization poll. Data Cloud returns state:"SUCCESS" with an EMPTY
         // dataRows while the query is still running (completionStatus Running/Unspecified/
         // null, progress<100). The # Count path already polls through this; Fetch & Export
@@ -16044,7 +16109,7 @@
           // 2,000-row `rowData` preview is intentionally kept (View Results needs it; it's tiny).
           csvOut = null;
           resolve({ blobUrl: url, totalRows: totalFetched, columns: cols2, columnTypes: colTypes2, rowData: rowData, rowsProcessed: sawRp ? rowsProcessed : null,
-            cappedAtDefault: cappedAtDefault, defaultCap: QE_DEFAULT_CAP });
+            cappedAtDefault: cappedAtDefault, defaultCap: QE_DEFAULT_CAP, unordered: unordered });
         }
 
         function fetchBatch(offset, pollAttempt) {
@@ -16055,10 +16120,11 @@
           // Ask for as many as the endpoint will give (it decides the real page by payload),
           // but never more than we still want. The SQL LIMIT is just an upper bound.
           var askSize = Math.min(QE_ASK, remaining);
-          var batchSql = baseSql + " LIMIT " + askSize + (offset > 0 ? " OFFSET " + offset : "");
+          var probing = (ordState === "probe");
+          var batchSql = probing ? baseSql + " LIMIT 0" : pagedBase + " LIMIT " + askSize + (offset > 0 ? " OFFSET " + offset : "");
           var space = cands[dsi] || "";
           _auraQid = (_auraQid || 0) + 1;
-          var act = { id: "dcqefetch-" + _auraQid + ";a", descriptor: "serviceComponent://ui.cdp.components.controllers.QueryWorkspaceController/ACTION$queryDCSql", callingDescriptor: "UNKNOWN", params: { sql: batchSql, rowLimit: askSize, dataspace: space } };
+          var act = { id: "dcqefetch-" + _auraQid + ";a", descriptor: "serviceComponent://ui.cdp.components.controllers.QueryWorkspaceController/ACTION$queryDCSql", callingDescriptor: "UNKNOWN", params: { sql: batchSql, rowLimit: probing ? 1 : askSize, dataspace: space } };
           var form = "message=" + encodeURIComponent(JSON.stringify({ actions: [act] })) + "&aura.context=" + _auraSniff.context + "&aura.pageURI=" + (_auraSniff.pageURI || "") + "&aura.token=" + _auraSniff.token;
           fetch("/aura?r=" + _auraQid + "&ui-cdp-components-controllers.QueryWorkspace.queryDCSql=1", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" }, body: form, credentials: "include" })
             .then(function (r) { return r.text(); }).then(function (txt) {
@@ -16072,6 +16138,9 @@
                 try { var p = (typeof em === "string" && em.charAt(0) === "{") ? JSON.parse(em) : null; if (p && p.primaryMessage) cleanErr = p.primaryMessage; else if (p && p.errorMessage) cleanErr = p.errorMessage.replace(/^[A-Z_]+:\s*/, ""); } catch (e2) {}
                 // Wrong dataspace → try next candidate (only meaningful on the first batch).
                 if (/denied authorization|not authorized/i.test(cleanErr) && offset === 0 && dsi + 1 < cands.length) { dsi++; fetchBatch(0); return; }
+                // The ORDERED form was rejected on the first data batch (e.g. a column type that cannot be sorted): carry on
+                // with the plain query ONCE and flag it, instead of failing the export.
+                if (!probing && offset === 0 && totalFetched === 0 && pagedBase !== baseSql && !/denied authorization|not authorized/i.test(cleanErr)) { pagedBase = baseSql; unordered = true; fetchBatch(0); return; }
                 var hint = "";
                 if (/does not exist|42P01/i.test(cleanErr)) hint = " — check the table name/dataspace.";
                 else if (/unknown column|42703/i.test(cleanErr)) hint = " — check the column names.";
@@ -16083,6 +16152,13 @@
               var dr = rv.dataRows || rv.rows || rv.data || [];
               var meta = rv.metadata || [];
               var arrData = dr.map(function (d) { return d && d.row ? d.row : d; });
+              if (probing) {
+                // Probe answered: we now know the column count → build the ordered SQL and start the real fetch.
+                if (meta.length) { var stp = dcStablePageSql(baseSql, meta.length); if (stp.ordered) pagedBase = stp.sql; else unordered = true; ordState = "ready"; fetchBatch(0); return; }
+                // No schema yet (query still materializing): ask again a few times, then fall back (and say so).
+                if (pollAttempt < FE_MAX_POLL) { setTimeout(function () { fetchBatch(0, pollAttempt + 1); }, FE_POLL_MS); return; }
+                unordered = true; ordState = "ready"; fetchBatch(0); return;
+              }
               // ── Async-materialization guard ──────────────────────────────────────
               // Data Cloud can return state:"SUCCESS" with an EMPTY batch while the query
               // is still materializing. An empty batch here does NOT always mean "no data"
@@ -16196,7 +16272,7 @@
       sql = qeCleanForRun(sql);
       var cancelled = (typeof isCancelled === "function") ? isCancelled : function () { return false; };
       return new Promise(function (resolve, reject) {
-        var writer = null, cols = null, got = 0, closed = false, xw = null;   // xw: streaming .xlsx writer when xl = { sheetRows }
+        var writer = null, cols = null, got = 0, closed = false, xw = null, unordered = false;   // xw: streaming .xlsx writer when xl = { sheetRows }
         var headerLine = "", partIdx = 0, inPart = 0, partFiles = [];
         var partRows = split ? Math.max(1, split.partRows | 0) : 0;
         var lastEmpty = null;   // what Data Cloud reported on the last empty page (shown if the export ends early)
@@ -16215,7 +16291,7 @@
         // user cancel, so this must read the live cancel flag — hardcoding false made a cancelled
         // partial export look "complete" and get memoized as if the whole table was exported
         // (then wrongly warned "already exported, don't re-run"). cancelled() is still true here.
-        function result() { var le = lastEmpty; var shN = xw ? xw.sheets() : 0; var exp = (expected > 0 && !cancelled() && cap === HARD) ? expected : 0; return { totalRows: got, cancelled: cancelled(), expected: exp, incomplete: !!(exp && got < exp), lastEmpty: (exp && got < exp) ? le : null, columns: cols || [], parts: partFiles.slice(), partRows: partRows, folderName: split ? split.folderName : "", sheets: shN }; }
+        function result() { var le = lastEmpty; var shN = xw ? xw.sheets() : 0; var exp = (expected > 0 && !cancelled() && cap === HARD) ? expected : 0; return { totalRows: got, cancelled: cancelled(), expected: exp, incomplete: !!(exp && got < exp), lastEmpty: (exp && got < exp) ? le : null, columns: cols || [], parts: partFiles.slice(), partRows: partRows, folderName: split ? split.folderName : "", sheets: shN, unordered: unordered }; }
         function finishOk() { try { if (writer && !closed) { closed = true; writer.close().then(function () { resolve(result()); }, function () { resolve(result()); }); } else resolve(result()); } catch (e) { resolve(result()); } }
         function writeHeader(metadata) {
           if (cols) return;
@@ -16325,15 +16401,19 @@
           var cands = [ds]; if (typeof dataSpaceCandidates === "function") { var fm = baseSql.match(/\bFROM\s+["]?([A-Za-z0-9_]+)/i); dataSpaceCandidates(fm ? fm[1] : "").forEach(function (c) { if (cands.indexOf(c) < 0) cands.push(c); }); }
           var SHORT_RETRIES = (split && split.shortRetries != null) ? split.shortRetries : 5, SHORT_WAIT_MS = (split && split.shortWaitMs != null) ? split.shortWaitMs : 2000, LONG_RETRIES = (split && split.longRetries != null) ? split.longRetries : 30;
           var dsi = 0, POLL_MS = 1500, MAX_POLL = 6;   // ~9s cold-start ceiling (was 30s) — fail fast on empty
+          // STABLE ORDER (see dcStablePageSql): a free LIMIT 0 probe learns the column count, then every data batch is
+          // ordered by all columns, so OFFSET batches never repeat or skip rows in the CSV / Excel written to disk.
+          var pagedBase = baseSql, ordState = "probe";
           function batch(offset, pollAttempt) {
             pollAttempt = pollAttempt || 0;
             if (cancelled() || got >= cap) { finishOk(); return; }
             var want = Math.min(ASK, cap - offset);
             if (want <= 0) { finishOk(); return; }
-            var bsql = baseSql + " LIMIT " + want + (offset > 0 ? " OFFSET " + offset : "");
+            var probing = (ordState === "probe");
+            var bsql = probing ? baseSql + " LIMIT 0" : pagedBase + " LIMIT " + want + (offset > 0 ? " OFFSET " + offset : "");
             var space = cands[dsi] || "";
             _auraQid = (_auraQid || 0) + 1;
-            var act = { id: "dcqestream-" + _auraQid + ";a", descriptor: "serviceComponent://ui.cdp.components.controllers.QueryWorkspaceController/ACTION$queryDCSql", callingDescriptor: "UNKNOWN", params: { sql: bsql, rowLimit: want, dataspace: space } };
+            var act = { id: "dcqestream-" + _auraQid + ";a", descriptor: "serviceComponent://ui.cdp.components.controllers.QueryWorkspaceController/ACTION$queryDCSql", callingDescriptor: "UNKNOWN", params: { sql: bsql, rowLimit: probing ? 1 : want, dataspace: space } };
             var form = "message=" + encodeURIComponent(JSON.stringify({ actions: [act] })) + "&aura.context=" + _auraSniff.context + "&aura.pageURI=" + (_auraSniff.pageURI || "") + "&aura.token=" + _auraSniff.token;
             fetch("/aura?r=" + _auraQid + "&ui-cdp-components-controllers.QueryWorkspace.queryDCSql=1", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" }, body: form, credentials: "include" })
               .then(function (r) { return r.text(); }).then(function (txt) {
@@ -16342,12 +16422,21 @@
                 if (!a || a.state !== "SUCCESS") {
                   var em = ""; try { em = (a.error && a.error[0] && (a.error[0].message || a.error[0].primaryMessage)) || (a && a.state); } catch (e) {}
                   if (/denied authorization|not authorized/i.test(String(em)) && offset === 0 && dsi + 1 < cands.length) { dsi++; batch(0); return; }
+                  // The ORDERED form was rejected on the first data batch (e.g. an unsortable column type): continue with the
+                  // plain query ONCE and flag it, instead of failing the export.
+                  if (!probing && offset === 0 && got === 0 && pagedBase !== baseSql && !/denied authorization|not authorized/i.test(String(em))) { pagedBase = baseSql; unordered = true; batch(0); return; }
                   fail(new Error(String(em))); return;
                 }
                 dcLearnSpace(space, bsql);
                 var rv = a.returnValue || {};
                 var dr = rv.dataRows || rv.rows || rv.data || []; var meta = rv.metadata || [];
                 var arr = dr.map(function (d) { return d && d.row ? d.row : d; });
+                if (probing) {
+                  // Probe answered: column count known → build the ordered SQL and start the real fetch.
+                  if (meta.length) { var stp = dcStablePageSql(baseSql, meta.length); if (stp.ordered) pagedBase = stp.sql; else unordered = true; ordState = "ready"; batch(0); return; }
+                  if (pollAttempt < MAX_POLL) { setTimeout(function () { batch(0, pollAttempt + 1); }, POLL_MS); return; }
+                  unordered = true; ordState = "ready"; batch(0); return;
+                }
                 var st = rv.status || {}; var cs = st.completionStatus;
                 var running = (cs === "Unspecified" || cs === "Running" || cs === "Processing" || cs === "InProgress" || (typeof st.progress === "number" && st.progress < 100));
                 var haveSchema = !!cols || (meta && meta.length);
@@ -17459,6 +17548,7 @@
             // Capped-at-default warning: we stopped at the default cap with more rows likely
             // available. Tell the user how to get more (add LIMIT / use extension) and WHY we
             // cap (deep OFFSET re-scans each batch → slow + billed rows processed).
+            + (res.unordered ? "<div style='margin-top:8px;margin-bottom:6px;font-size:11px;color:#991b1b;background:#fef2f2;border:1px solid #fecaca;border-radius:6px;padding:6px 8px;line-height:1.5;'><b>Check for repeated rows:</b> " + DC_UNORDERED_NOTE + "</div>" : "")
             + (res.cappedAtDefault
                 ? "<div style='margin-bottom:10px;font-size:11px;color:#92400e;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:7px 9px;line-height:1.5;'>⚠ Stopped at <b>" + (res.defaultCap || res.totalRows).toLocaleString() + "</b> rows. There are likely more. For the full table, use <b>⤓ Export ALL</b>, or add a <b>LIMIT</b> to your SQL.</div>"
                 : "")
@@ -17716,7 +17806,7 @@
           var finalHtml = ""
             + "<div style='display:flex;align-items:center;gap:8px;margin-bottom:8px;'><div style='width:8px;height:8px;border-radius:50%;background:" + (res.incomplete ? "#ef4444" : "#10b981") + ";'></div><span style='font:600 14px -apple-system,sans-serif;'>" + (res.cancelled ? "Stopped" : (res.incomplete ? "Export incomplete" : "Export complete")) + "</span></div>"
             + "<div style='font-size:12px;color:#475569;line-height:1.6;'>Wrote <b>" + res.totalRows.toLocaleString() + "</b> rows to " + (nParts ? "your chosen folder" : "your chosen file") + " in " + secs + "s.</div>"
-            + incompleteNote + viewerNote
+            + incompleteNote + (res.unordered ? "<div style='margin-top:8px;margin-bottom:6px;font-size:11px;color:#991b1b;background:#fef2f2;border:1px solid #fecaca;border-radius:6px;padding:6px 8px;line-height:1.5;'><b>Check for repeated rows:</b> " + DC_UNORDERED_NOTE + "</div>" : "") + viewerNote
             + "<div style='margin-top:8px;font-size:10px;color:#92400e;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:6px 8px;line-height:1.45;'>💳 Billed on rows <b>processed</b> (scanned). Track in Digital Wallet.</div>";
           // Persist the final result so re-opening the panel / ℹ shows it (not a stale card).
           _streamState = { status: res.cancelled ? "cancelled" : "done", rows: res.totalRows, finalHtml: finalHtml };

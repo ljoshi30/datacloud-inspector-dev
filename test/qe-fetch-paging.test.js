@@ -192,7 +192,7 @@ console.log("\n8. streaming full export present + guarded");
   ok("gated behind File System Access support (qeCanStream → showSaveFilePicker)", /function qeCanStream\s*\(/.test(src) && /window\.showSaveFilePicker/.test(src));
   ok("writes to disk via createWritable (streaming, not in-memory Blob)", /fileHandle\.createWritable\(\)/.test(src));
   ok("streams per-batch writes (writer.write) — memory stays flat", /writer\.write\(/.test(src));
-  ok("supports BOTH extension cursor path AND bookmarklet OFFSET path", /runDcSqlViaBridge\(sql[\s\S]{0,2500}baseSql \+ " LIMIT "/.test(src));
+  ok("supports BOTH extension cursor path AND bookmarklet OFFSET path", /runDcSqlViaBridge\(sql[\s\S]{0,4000}(?:baseSql|pagedBase) \+ " LIMIT "/.test(src));
   ok("honors explicit LIMIT as a cap; else 100M backstop (bounded, never infinite)", /var HARD = 100000000/.test(src) && /cap = ul > 0 \? ul : HARD/.test(src));
   ok("cancellable mid-stream (isCancelled checked)", /if \(cancelled\(\)[\s\S]{0,40}finishOk\(\)/.test(src));
   // BUG FIX: result() must report the REAL cancel state (was hardcoded false → a cancelled

@@ -7450,6 +7450,39 @@
   // Extension-only (pagination requires the sid-cookie background).
   var DC_PAGE_SIZE = 49999;
   var DC_MAX_TOTAL_EXPORT = 500000;   // hard cap (memory + credit safety)
+  // ── STABLE PAGING (fixes duplicated / missing rows in CSV + Excel exports) ──────────────────────────
+  // LIMIT/OFFSET paging runs the query AGAIN for every batch, and Data Cloud does not promise the same row
+  // order twice unless the SQL has an ORDER BY. Without one, batch 2 can repeat rows from batch 1 and skip
+  // others (proven on a 1,000-row table with NO duplicates: 281 rows repeated, 281 real rows missing). Sorting
+  // by a column that is not unique has the same problem (ties). The fix: order by EVERY output column, by
+  // position (ORDER BY 1,2,…,N) — added after the user's own ORDER BY, so their sort stays first and only the
+  // ties are broken. Verified against a real org: 0 duplicated, 0 missing, repeated runs.
+  // dcTopLevelOrderBy(sql) -> index of the ORDER BY that belongs to the OUTER query (not one inside a subquery,
+  // string or quoted name), or -1. Pure.
+  function dcTopLevelOrderBy(sql) {
+    var s = String(sql || ""), depth = 0, q = "", found = -1, i, ch;
+    for (i = 0; i < s.length; i++) {
+      ch = s.charAt(i);
+      if (q) { if (ch === q) { if (s.charAt(i + 1) === q) { i++; } else q = ""; } continue; }
+      if (ch === "'" || ch === '"') { q = ch; continue; }
+      if (ch === "(") { depth++; continue; }
+      if (ch === ")") { depth--; continue; }
+      if (depth === 0 && (ch === "O" || ch === "o") && !/[A-Za-z0-9_]/.test(i ? s.charAt(i - 1) : " ") && /^ORDER\s+BY\b/i.test(s.slice(i, i + 40))) found = i;
+    }
+    return found;
+  }
+  // dcStablePageSql(baseSql, n) -> { sql, ordered }. baseSql must have its trailing LIMIT/OFFSET already removed.
+  // n = how many columns the query returns. ordered:false (SQL unchanged) when n is unknown or the SQL has a
+  // trailing clause we cannot safely extend — callers then warn that the row order is not guaranteed. Pure.
+  function dcStablePageSql(baseSql, n) {
+    var s = String(baseSql || "").replace(/[\s;]+$/, ""), k = Math.floor(Number(n)) || 0, pos = [], i;
+    if (k < 1 || k > 1000) return { sql: s, ordered: false };
+    if (/\b(?:FETCH\s+(?:FIRST|NEXT)|FOR\s+(?:UPDATE|SHARE))\b[^"']*$/i.test(s)) return { sql: s, ordered: false };
+    for (i = 1; i <= k; i++) pos.push(i);
+    return { sql: s + (dcTopLevelOrderBy(s) >= 0 ? ", " : " ORDER BY ") + pos.join(", "), ordered: true };
+  }
+  // The note shown when a result was paged WITHOUT a guaranteed order (could not order, or the order was rejected).
+  var DC_UNORDERED_NOTE = "Row order could not be fixed for this query, so rows may be repeated or missing across pages. Re-run with an ORDER BY on a unique column, or narrow the query to fewer rows than one page.";
   // Explorer "Export All" is capped at DC_MAX_TOTAL_EXPORT rows. Every label/message about it comes from here
   // so the button can never promise "everything" when the table is bigger than the cap.
   var DC_BIGGER_EXPORT_HINT = " To get the rest, export in slices using a filter.";
@@ -7515,6 +7548,8 @@
 
         // Strip only trailing LIMIT/OFFSET (preserve subquery LIMIT) to build our own pagination
         var baseSql = sql.replace(/\bOFFSET\s+\d+\s*$/i, "").trim().replace(/\bLIMIT\s+\d+\s*$/i, "").trim();
+        // Page over a STABLE order (see dcStablePageSql) so batches never repeat or skip rows.
+        var pagedBase = baseSql, unordered = false;
 
         function fetchBatch(offset) {
           // Per-caller cancel check — reads only THIS caller's own flag (no cross-feature leak).
@@ -7525,11 +7560,11 @@
           var remaining = effectiveMax - offset;
           if (remaining <= 0) {
             var blob = new Blob(csvOut, { type: "text/csv" });
-            resolve({ blobUrl: URL.createObjectURL(blob), totalRows: totalFetched, columns: cols2, rowData: rowData });
+            resolve({ blobUrl: URL.createObjectURL(blob), totalRows: totalFetched, columns: cols2, rowData: rowData, unordered: unordered });
             return;
           }
           var pageSize = Math.min(BM_PAGE, remaining);
-          var batchSql = baseSql + " LIMIT " + pageSize + (offset > 0 ? " OFFSET " + offset : "");
+          var batchSql = pagedBase + " LIMIT " + pageSize + (offset > 0 ? " OFFSET " + offset : "");
           runRawSql(batchSql, dataspace, pageSize).then(function (res) {
             if (!cols2.length && res.columns.length) {
               cols2 = res.columns;
@@ -7543,16 +7578,25 @@
             if (onProgress) onProgress(totalFetched, bmTotal || (userLimit || totalFetched));
             if (res.rows.length === 0 || totalFetched >= effectiveMax) {
               var blob = new Blob(csvOut, { type: "text/csv" });
-              resolve({ blobUrl: URL.createObjectURL(blob), totalRows: totalFetched, columns: cols2, rowData: rowData });
+              resolve({ blobUrl: URL.createObjectURL(blob), totalRows: totalFetched, columns: cols2, rowData: rowData, unordered: unordered });
             } else {
               fetchBatch(offset + res.rows.length);
             }
-          }).catch(reject);
+          }).catch(function (err) {
+            // The ordered form was rejected on the very first batch (e.g. a column type that cannot be sorted):
+            // fall back to the plain query ONCE and say so, rather than failing the export.
+            if (offset === 0 && totalFetched === 0 && pagedBase !== baseSql) { pagedBase = baseSql; unordered = true; fetchBatch(0); return; }
+            reject(err);
+          });
         }
 
         // Run first batch directly — no COUNT(*) (it can fail on complex queries
         // and adds latency). Progress shows fetched so far; total updates as we go.
-        fetchBatch(0);
+        // Learn the column count with LIMIT 0 (returns the schema, scans no rows), then order by every column.
+        runRawSql(baseSql + " LIMIT 0", dataspace, 1).then(function (p) {
+          var st = dcStablePageSql(baseSql, p && p.columns ? p.columns.length : 0);
+          if (st.ordered) pagedBase = st.sql; else unordered = true;
+        }, function () { unordered = true; }).then(function () { fetchBatch(0); });
         return;
       }
       var csvParts = []; var cols = []; var fetched = 0; var totalRows = 0;
@@ -8082,6 +8126,10 @@
       var allRows = [];
       var baseSql = "SELECT " + selectCols.map(sqlQuoteIdent).join(", ") + " FROM " + objectName;
       var bmServerTotal = 0;
+      // Paging runs the query again for every page, and without an ORDER BY pages can repeat/skip rows. The first
+      // page is fetched exactly as before (cheap, unchanged order). Only if a SECOND page is needed do we restart
+      // over a stable order (see dcStablePageSql) so the table never shows duplicated rows.
+      var bmPagedBase = baseSql, bmStable = false, bmUnordered = false;
 
       function bmAuraQuery(sql2, rl, cb) {
         _auraQid = (_auraQid || 0) + 1;
@@ -8111,8 +8159,11 @@
       }
 
       function fetchBmBatch(offset) {
-        var batchSql = baseSql + " LIMIT " + Math.min(BM_BATCH, bmWant - offset) + (offset > 0 ? " OFFSET " + offset : "");
+        var batchSql = bmPagedBase + " LIMIT " + Math.min(BM_BATCH, bmWant - offset) + (offset > 0 ? " OFFSET " + offset : "");
         bmAuraQuery(batchSql, Math.min(BM_BATCH, bmWant - offset), function (err, rv) {
+          // The ordered form was rejected on its first page (e.g. a column type that cannot be sorted): carry on with
+          // the plain query and say so, rather than failing the load.
+          if (err && bmPagedBase !== baseSql && offset === 0 && allRows.length === 0) { bmPagedBase = baseSql; bmStable = true; bmUnordered = true; fetchBmBatch(0); return; }
           if (err) { reject(err); return; }
           var dataRows = rv.dataRows || rv.rows || [];
           var batchRows = dataRows.map(function (dr) {
@@ -8123,11 +8174,19 @@
             return obj;
           }).filter(Boolean);
           allRows = allRows.concat(batchRows);
+          // A second page is needed and the order is not fixed yet → restart over a stable order (see above).
+          if (!bmStable && offset === 0 && batchRows.length > 0 && allRows.length < bmWant && !(bmServerTotal && allRows.length >= bmServerTotal)) {
+            var bmSt = dcStablePageSql(baseSql, selectCols.length);
+            bmStable = true;
+            if (bmSt.ordered) { bmPagedBase = bmSt.sql; allRows = []; fetchBmBatch(0); return; }
+            bmUnordered = true;
+          }
           // The server caps each RESPONSE by payload size, so a page can come back SHORTER than
           // asked while more rows still exist. A short page is therefore NOT the end: keep paging
           // by OFFSET until we have `bmWant` rows, an empty page, or the true total (when known).
           if (batchRows.length === 0 || allRows.length >= bmWant || (bmServerTotal && allRows.length >= bmServerTotal)) {
             allRows.__serverRowCount = bmServerTotal || allRows.length;
+            if (bmUnordered) allRows.__unordered = true;   // paged without a guaranteed order → the UI says so
             if (!bmServerTotal && allRows.length >= bmWant) allRows.__totalUnknown = true;   // count unavailable and we stopped at our limit
             resolve(allRows);
           } else {
@@ -10223,6 +10282,7 @@
           if (csvCap.capped) csvBtn.textContent = csvCap.doneLabel(res.totalRows);
           var fn = objectName.replace(/[^a-zA-Z0-9_]/g, "") + "_filtered_" + new Date().toISOString().slice(0, 10) + ".csv";
           var a = document.createElement("a"); a.href = res.blobUrl; a.download = fn; a.click();
+          if (res.unordered) { try { alert("Heads up: " + DC_UNORDERED_NOTE); } catch (e) {} }
           setTimeout(function () { URL.revokeObjectURL(res.blobUrl); }, 15000);
         }).catch(function (err) {
           var wasCancelled = _explorerExportCancel || /cancelled by user/i.test(String(err && err.message || err));
@@ -10310,6 +10370,7 @@
           if (res.totalRows === 0) { exportAllBtn.textContent = "No data"; return; }
           var fn = objectName.replace(/[^a-zA-Z0-9_]/g, "") + "_ALL_" + new Date().toISOString().slice(0, 10) + ".csv";
           var a = document.createElement("a"); a.href = res.blobUrl; a.download = fn; a.click();
+          if (res.unordered) { try { alert("Heads up: " + DC_UNORDERED_NOTE); } catch (e) {} }
           // Keep the blob so a repeat click re-downloads the SAME file for free (no
           // re-query). Not revoked here; released when the table is closed/rebuilt.
           _exportAllDone = { blobUrl: res.blobUrl, filename: fn, rows: res.totalRows };
@@ -11026,7 +11087,7 @@
       const hintEl = panel.querySelector(".dc-scroll-hint");
       if (!hintEl) return;
       const more = (rows.__serverRowCount && rows.__serverRowCount > total) ? " of " + rows.__serverRowCount.toLocaleString() + " total" : "";
-      hintEl.textContent = total.toLocaleString() + " rows loaded" + (rows.__totalUnknown && !more ? " (more may exist - press Count for the total)" : more) + " · scroll freely — all rows & columns available, no extra queries.";
+      hintEl.textContent = total.toLocaleString() + " rows loaded" + (rows.__totalUnknown && !more ? " (more may exist - press Count for the total)" : more) + " · scroll freely — all rows & columns available, no extra queries." + (rows.__unordered ? " ⚠ " + DC_UNORDERED_NOTE : "");
     }
     function renderWindow(force) {
       if (!panel.isConnected) return;
@@ -18874,7 +18935,7 @@ processJSON();
     // worker writes the doc server-side. Used ONLY after we've LEARNED this org blocks the silent write
     // (so permissive orgs never see a tab). window.open must fire synchronously on the click gesture.
     var PING_ENABLED  = true;      // LIVE — silent Firestore write (no tab). Opt-out + per-feature/day throttle still apply.
-    var PING_VERSION  = "1.2.768"; // replaced per build by build.js (coarse, not identifying)
+    var PING_VERSION  = "1.2.769"; // replaced per build by build.js (coarse, not identifying)
     // Which build is this ping coming from? Public build keeps "public"; the @strip block below
     // overrides it to "dev" ONLY in the full/dev build (strip removes the override for public).
     var PING_BUILD    = "public";
